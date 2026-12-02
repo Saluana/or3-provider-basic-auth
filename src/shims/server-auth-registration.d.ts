@@ -12,6 +12,7 @@ declare module '~~/server/auth/registration' {
         invite: {
           token: string;
           tokenHash: string;
+          cookieValue?: string;
           payload: {
             workspaceId: string;
             email: string;

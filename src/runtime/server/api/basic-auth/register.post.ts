@@ -99,6 +99,7 @@ export async function handleRegister(event: H3Event) {
   }
 
   const inviteToken = body.inviteToken ?? getInviteTokenFromEvent(event);
+  let inviteCookie = inviteToken;
   if (mode === 'invite_only' && !inviteToken) {
     mapRegistrationErrorToHttp('invite_required', mode);
   }
@@ -121,11 +122,12 @@ export async function handleRegister(event: H3Event) {
       store,
       mode,
       email,
-      inviteToken
+      inviteToken: body.inviteToken
     });
     if (!decision.allowed) {
       mapRegistrationErrorToHttp(decision.reason, mode);
     }
+    inviteCookie = decision.invite ? decision.invite.cookieValue ?? decision.invite.token : null;
   }
 
   const existing = findAccountByEmail(email);
@@ -175,8 +177,8 @@ export async function handleRegister(event: H3Event) {
   setAccessCookie(event, accessToken, config.accessTtlSeconds);
   setRefreshCookie(event, refreshToken, config.refreshTtlSeconds);
 
-  if (inviteToken) {
-    setCookie(event, 'or3_invite_token', inviteToken, {
+  if (inviteCookie) {
+    setCookie(event, 'or3_invite_token', inviteCookie, {
       httpOnly: true,
       sameSite: 'lax',
       secure: process.env.NODE_ENV === 'production',

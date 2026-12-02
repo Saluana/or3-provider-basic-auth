@@ -121,6 +121,7 @@ describe('session store', () => {
 
     const concurrent = rotateSession({
       currentSessionId: 'sid-a',
+      hasGraceProof: true,
       currentRefreshHash: hashRefreshToken('token-a'),
       newSessionId: 'sid-c',
       newRefreshHash: hashRefreshToken('token-c'),
@@ -167,6 +168,7 @@ describe('session store', () => {
 
     const replay = rotateSession({
       currentSessionId: 'sid-a',
+      hasGraceProof: true,
       currentRefreshHash: hashRefreshToken('token-a'),
       newSessionId: 'sid-c',
       newRefreshHash: hashRefreshToken('token-c'),

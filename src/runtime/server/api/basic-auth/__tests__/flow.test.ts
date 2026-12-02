@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHash, createHmac } from 'node:crypto';
-import { createServer, request } from 'node:http';
-import type { AddressInfo } from 'node:net';
-import { createApp, eventHandler, toNodeListener, type H3Event } from 'h3';
+import { createServer, IncomingMessage, request, ServerResponse } from 'node:http';
+import { Socket, type AddressInfo } from 'node:net';
+import { createApp, createEvent, eventHandler, toNodeListener } from 'h3';
 import { hashPassword } from '../../../lib/password';
 import { createAccount, findAccountByEmail } from '../../../lib/session-store';
 import { resetBasicAuthDbForTests } from '../../../db/client';
@@ -22,6 +22,7 @@ let registrationMode: 'open' | 'invite_only' = 'open';
 const inviteStore = vi.hoisted(() => ({
   validateInvite: vi.fn(),
   acceptInviteAndProvisionUser: vi.fn(),
+  acceptInviteWithPersonalWorkspace: vi.fn(),
   createSignupInvite: vi.fn(),
   listSignupInvites: vi.fn(),
   revokeSignupInvite: vi.fn(),
@@ -61,6 +62,12 @@ function createInviteToken(
 
 function hashInviteToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
+}
+
+function makeInviteEvent(headers: Record<string, string> = {}) {
+  const req = new IncomingMessage(new Socket());
+  req.headers = headers;
+  return createEvent(req, new ServerResponse(req));
 }
 
 function setRegistrationMode(mode: 'open' | 'invite_only'): void {
@@ -139,7 +146,7 @@ describe('basic-auth endpoint flow', () => {
 
     for (const id of cases) {
       const decision = await validateInviteRegistration({
-        event: { context: {} } as H3Event,
+        event: makeInviteEvent(),
         store: inviteStore as unknown as AuthWorkspaceStore,
         mode: 'invite_only',
         email: id === 'invite-email-match'
@@ -371,7 +378,11 @@ describe('basic-auth endpoint flow', () => {
     });
 
     expect(register.status).toBe(200);
-    applySetCookies(jar, getSetCookies(register));
+    const issued = getSetCookies(register);
+    const proofCookie = issued.find(cookie => cookie.startsWith('or3_refresh_proof='));
+    expect(proofCookie).toContain('HttpOnly');
+    expect(proofCookie).toContain('Path=/api');
+    applySetCookies(jar, issued);
 
     const sessionResponse = await fetch(`${baseUrl}/api/auth/session`, {
       headers: {
@@ -516,7 +527,7 @@ describe('basic-auth endpoint flow', () => {
     expect(getSetCookies(response).join(';')).not.toContain('or3_refresh=');
   });
 
-  it('validates invite state before creating an invite-only account and session', async () => {
+  it.each(['form', 'header'] as const)('carries the validated %s team invite across registration', async (source) => {
     setRegistrationMode('invite_only');
     const email = 'INVITED@example.com';
     const token = createInviteToken(
@@ -528,17 +539,16 @@ describe('basic-auth endpoint flow', () => {
       'invite-secret'
     );
 
+    const headers: Record<string, string> = { 'content-type': 'application/json', origin: baseUrl };
+    if (source === 'header') headers['x-or3-invite-token'] = token;
     const response = await fetch(`${baseUrl}/api/basic-auth/register`, {
       method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        origin: baseUrl
-      },
+      headers,
       body: JSON.stringify({
         email,
         password: 'password-1234',
         confirmPassword: 'password-1234',
-        inviteToken: token
+        ...(source === 'form' ? { inviteToken: token } : {})
       })
     });
 
@@ -551,6 +561,32 @@ describe('basic-auth endpoint flow', () => {
     expect(findAccountByEmail('invited@example.com')).not.toBeNull();
     expect(getSetCookies(response).join(';')).toContain('or3_access=');
     expect(getSetCookies(response).join(';')).toContain('or3_refresh=');
+    const jar: CookieJar = new Map();
+    applySetCookies(jar, getSetCookies(response));
+    const decision = await validateInviteRegistration({
+      event: makeInviteEvent(headers), store: inviteStore as unknown as AuthWorkspaceStore,
+      mode: 'invite_only', email, inviteToken: token,
+    });
+    if (!decision.allowed || !decision.invite) throw new Error('The invite must still be pending after preflight');
+    expect(jar.get('or3_invite_token')).toBe(decision.invite.cookieValue ?? token);
+  });
+
+  it('carries an explicit team invite header from password sign-in into the new session', async () => {
+    const email = 'user@example.com';
+    const token = createInviteToken({ workspaceId: 'team', email, exp: Math.floor(Date.now() / 1000) + 600 }, 'invite-secret');
+    const headers = { 'content-type': 'application/json', origin: baseUrl, 'x-or3-invite-token': token };
+    const response = await fetch(`${baseUrl}/api/basic-auth/sign-in`, {
+      method: 'POST', headers, body: JSON.stringify({ email, password: 'password-1234' }),
+    });
+    expect(response.status).toBe(200);
+    const jar: CookieJar = new Map();
+    applySetCookies(jar, getSetCookies(response));
+    const decision = await validateInviteRegistration({
+      event: makeInviteEvent(headers), store: inviteStore as unknown as AuthWorkspaceStore,
+      mode: 'open', email, inviteToken: token,
+    });
+    if (!decision.allowed || !decision.invite) throw new Error('A valid team invite is required');
+    expect(jar.get('or3_invite_token')).toBe(decision.invite.cookieValue ?? token);
   });
 
   // Registration must reject the same effective invite as canonical session
@@ -588,6 +624,21 @@ describe('basic-auth endpoint flow', () => {
     expect(getSetCookies(response).join(';')).not.toMatch(/or3_(access|refresh)=/);
   });
 
+  it('uses host account binding for a team-link cookie left for a different signup', async () => {
+    const email = 'other-team-recipient@example.test';
+    const token = createInviteToken({ workspaceId: 'team', email: 'intended@example.test', exp: Math.floor(Date.now() / 1000) + 600 }, 'invite-secret');
+    const headers = { 'content-type': 'application/json', origin: baseUrl, cookie: `or3_invite_token=${token}` };
+    const decision = await validateInviteRegistration({
+      event: makeInviteEvent(headers), store: inviteStore as unknown as AuthWorkspaceStore, mode: 'open', email,
+    });
+    const response = await fetch(`${baseUrl}/api/basic-auth/register`, {
+      method: 'POST', headers, body: JSON.stringify({ email, password: 'password-1234', confirmPassword: 'password-1234' }),
+    });
+    expect(response.status).toBe(decision.allowed ? 200 : 403);
+    expect(!!findAccountByEmail(email)).toBe(decision.allowed);
+    expect(getSetCookies(response).join(';')).not.toContain(`or3_invite_token=${token}`);
+  });
+
   it.each(['open', 'invite_only'] as const)('carries a valid header invite into the session cookie in %s mode', async (mode) => {
     setRegistrationMode(mode);
     const email = 'header-invite@example.test';
@@ -614,56 +665,57 @@ describe('basic-auth endpoint flow', () => {
     expect(getSetCookies(response).join(';')).toContain(`or3_invite_token=${token}`);
   });
 
-  it('refresh rotates sessions; concurrent refresh within grace reuses; later replay is rejected', async () => {
-    const jar: CookieJar = new Map();
-
+  // A stale request must neither obtain the next credential nor log out a tab
+  // that already received it. Two tabs from the same session must still converge.
+  it('recovers a concurrent refresh only with its matching browser cookie', async () => {
+    process.env.OR3_BASIC_AUTH_ROTATION_GRACE_MS = '30000';
+    const original: CookieJar = new Map();
     const signIn = await fetch(`${baseUrl}/api/basic-auth/sign-in`, {
       method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        origin: baseUrl
-      },
-      body: JSON.stringify({ email: 'user@example.com', password: 'password-1234' })
+      headers: { 'content-type': 'application/json', origin: baseUrl },
+      body: JSON.stringify({ email: 'user@example.com', password: 'password-1234' }),
     });
+    expect(signIn.status).toBe(200);
+    applySetCookies(original, getSetCookies(signIn));
+    original.delete('or3_access');
 
-    applySetCookies(jar, getSetCookies(signIn));
-    const previousRefresh = jar.get('or3_refresh');
-
-    const refresh = await fetch(`${baseUrl}/api/basic-auth/refresh`, {
-      method: 'POST',
-      headers: {
-        cookie: toCookieHeader(jar),
-        origin: baseUrl
-      }
+    const refresh = (jar: CookieJar) => fetch(`${baseUrl}/api/basic-auth/refresh`, {
+      method: 'POST', headers: { cookie: toCookieHeader(jar), origin: baseUrl },
     });
+    const rotated = await refresh(original);
+    expect(rotated.status).toBe(200);
+    const current = new Map(original);
+    applySetCookies(current, getSetCookies(rotated));
+    expect(current.get('or3_refresh')).not.toBe(original.get('or3_refresh'));
 
-    expect(refresh.status).toBe(200);
-    applySetCookies(jar, getSetCookies(refresh));
-    expect(jar.get('or3_refresh')).not.toBe(previousRefresh);
+    const stale = new Map(original);
+    stale.delete('or3_refresh_proof');
+    const missing = await refresh(stale);
+    expect(missing.status).toBe(401);
+    expect(getSetCookies(missing)).toEqual([]);
 
-    const concurrent = await fetch(`${baseUrl}/api/basic-auth/refresh`, {
-      method: 'POST',
-      headers: {
-        cookie: `or3_refresh=${previousRefresh}`,
-        origin: baseUrl
-      }
-    });
+    stale.set('or3_refresh_proof', current.get('or3_refresh_proof')!);
+    const mismatched = await refresh(stale);
+    expect(mismatched.status).toBe(401);
+    expect(getSetCookies(mismatched)).toEqual([]);
 
-    expect(concurrent.status).toBe(200);
-    applySetCookies(jar, getSetCookies(concurrent));
+    const secondTab = await refresh(original);
+    expect(secondTab.status).toBe(200);
+    const recovered: CookieJar = new Map();
+    applySetCookies(recovered, getSetCookies(secondTab));
+    expect(recovered.get('or3_refresh')).toBe(current.get('or3_refresh'));
+    expect(recovered.get('or3_refresh_proof')).toBe(current.get('or3_refresh_proof'));
 
-    // Advance past the rotation grace window, then replay must revoke.
-    await new Promise((resolve) => setTimeout(resolve, 75));
-
-    const replay = await fetch(`${baseUrl}/api/basic-auth/refresh`, {
-      method: 'POST',
-      headers: {
-        cookie: `or3_refresh=${previousRefresh}`,
-        origin: baseUrl
-      }
-    });
-
-    expect(replay.status).toBe(401);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000);
+    try {
+      const unproven = await refresh(stale);
+      expect(unproven.status).toBe(401);
+      expect(getSetCookies(unproven)).toEqual([]);
+      expect((await refresh(current)).status).toBe(200);
+      expect((await refresh(original)).status).toBe(401);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('change-password revokes the current session', async () => {
