@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { H3Event } from 'h3';
-import { clearAuthCookies, setAccessCookie, setRefreshCookie } from './cookies';
+import { clearAuthCookies, hasRefreshGraceProof, setAccessCookie, setRefreshCookie } from './cookies';
 import { getBasicAuthConfig } from './config';
 import {
   getRefreshTokenFromEvent,
@@ -23,7 +23,8 @@ export type RefreshAuthSessionFailureReason =
   | 'not_found'
   | 'expired'
   | 'revoked'
-  | 'replayed';
+  | 'replayed'
+  | 'stale';
 
 export type RefreshAuthSessionResult =
   | {
@@ -70,6 +71,7 @@ export async function refreshAuthSession(event: H3Event): Promise<RefreshAuthSes
   const rotation = rotateSession({
     currentSessionId: claims.sid,
     currentRefreshHash: hashRefreshToken(refreshToken),
+    hasGraceProof: hasRefreshGraceProof(event, refreshToken),
     newSessionId,
     newRefreshHash: hashRefreshToken(newRefreshToken),
     newRefreshToken,
@@ -116,7 +118,8 @@ export async function refreshAuthSessionAndSetCookies(
   const result = await refreshAuthSession(event);
 
   if (!result.ok) {
-    if (clearOnFailure) {
+    // A delayed tab must not clear newer cookies already accepted by the browser.
+    if (clearOnFailure && result.reason !== 'stale') {
       clearAuthCookies(event);
     }
     return result;

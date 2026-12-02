@@ -1,4 +1,6 @@
-import { setCookie, deleteCookie, type H3Event } from 'h3';
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { setCookie, getCookie, deleteCookie, type H3Event } from 'h3';
+import { getBasicAuthConfig } from './config';
 import {
   ACCESS_COOKIE_NAME,
   ACCESS_COOKIE_PATH,
@@ -7,18 +9,37 @@ import {
   REFRESH_COOKIE_PATH
 } from '../../lib/constants';
 
+const REFRESH_PROOF_COOKIE_NAME = 'or3_refresh_proof';
+
 function isProduction(): boolean {
   return process.env.NODE_ENV === 'production';
 }
 
-export function accessCookieName(): string {
+function scopedCookieName(name: string): string {
   const scope = process.env.OR3_PLUGIN_DEV_COOKIE_SCOPE;
-  return scope ? `${ACCESS_COOKIE_NAME}_${scope}` : ACCESS_COOKIE_NAME;
+  return scope ? `${name}_${scope}` : name;
+}
+
+export function accessCookieName(): string {
+  return scopedCookieName(ACCESS_COOKIE_NAME);
 }
 
 export function refreshCookieName(): string {
-  const scope = process.env.OR3_PLUGIN_DEV_COOKIE_SCOPE;
-  return scope ? `${REFRESH_COOKIE_NAME}_${scope}` : REFRESH_COOKIE_NAME;
+  return scopedCookieName(REFRESH_COOKIE_NAME);
+}
+
+function refreshProof(token: string): string {
+  return createHmac('sha256', getBasicAuthConfig().refreshSecret)
+    .update('or3-basic-auth:refresh-grace-proof:v1:')
+    .update(token)
+    .digest('base64url');
+}
+
+/** Only a browser issued both cookies can recover an already-rotated refresh token. */
+export function hasRefreshGraceProof(event: H3Event, token: string): boolean {
+  const proof = getCookie(event, scopedCookieName(REFRESH_PROOF_COOKIE_NAME));
+  if (!proof || Buffer.byteLength(proof) !== 43) return false;
+  return timingSafeEqual(Buffer.from(proof), Buffer.from(refreshProof(token)));
 }
 
 function refreshCookieBase() {
@@ -46,11 +67,9 @@ export function setRefreshCookie(event: H3Event, token: string, maxAgeSeconds: n
     path: LEGACY_REFRESH_COOKIE_PATH
   });
 
-  setCookie(event, refreshCookieName(), token, {
-    ...refreshCookieBase(),
-    path: REFRESH_COOKIE_PATH,
-    maxAge: maxAgeSeconds
-  });
+  const options = { ...refreshCookieBase(), path: REFRESH_COOKIE_PATH, maxAge: maxAgeSeconds };
+  setCookie(event, refreshCookieName(), token, options);
+  setCookie(event, scopedCookieName(REFRESH_PROOF_COOKIE_NAME), refreshProof(token), options);
 }
 
 export function clearAuthCookies(event: H3Event): void {
@@ -61,10 +80,9 @@ export function clearAuthCookies(event: H3Event): void {
     path: ACCESS_COOKIE_PATH
   });
 
-  deleteCookie(event, refreshCookieName(), {
-    ...refreshCookieBase(),
-    path: REFRESH_COOKIE_PATH
-  });
+  const options = { ...refreshCookieBase(), path: REFRESH_COOKIE_PATH };
+  deleteCookie(event, refreshCookieName(), options);
+  deleteCookie(event, scopedCookieName(REFRESH_PROOF_COOKIE_NAME), options);
 
   deleteCookie(event, refreshCookieName(), {
     ...refreshCookieBase(),

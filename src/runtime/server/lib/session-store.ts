@@ -34,6 +34,8 @@ export interface CreateSessionInput {
 export interface RotationInput {
   currentSessionId: string;
   currentRefreshHash: string;
+  /** Verified for this predecessor, required only after its first rotation. */
+  hasGraceProof?: boolean;
   newSessionId: string;
   newRefreshHash: string;
   /** Plaintext successor refresh token; sealed into the grace window for concurrent reuse. */
@@ -57,7 +59,7 @@ export type RotationResult =
     }
   | {
       ok: false;
-      reason: 'not_found' | 'expired' | 'revoked' | 'replayed';
+      reason: 'not_found' | 'expired' | 'revoked' | 'replayed' | 'stale';
     };
 
 export function normalizeEmail(email: string): string {
@@ -77,15 +79,6 @@ function safeHexEquals(left: string, right: string): boolean {
   if (leftBuffer.length !== rightBuffer.length) return false;
 
   return timingSafeEqual(leftBuffer, rightBuffer);
-}
-
-function clearExpiredRotationGrace(sessionId: string): void {
-  const db = getBasicAuthDb();
-  db.prepare(
-    `UPDATE basic_auth_sessions
-     SET rotation_grace_until = NULL, rotation_grace_refresh_token = NULL
-     WHERE id = ?`
-  ).run(sessionId);
 }
 
 export function getSessionMetadataFromEvent(event: H3Event): SessionMetadata {
@@ -274,91 +267,63 @@ export function revokeAllSessionsForAccount(accountId: string, revokedAtMs = Dat
   ).run(revokedAtMs, accountId);
 }
 
-function tryReuseRotatedSession(
-  currentSession: BasicAuthSession,
+function recoverRotatedSession(
+  session: BasicAuthSession,
   isSameTokenHash: boolean,
+  hasGraceProof: boolean,
   now: number
-): RotationResult | null {
-  if (currentSession.replaced_by_session_id === null || !isSameTokenHash) {
-    return null;
+): RotationResult {
+  if (!session.replaced_by_session_id || !isSameTokenHash) {
+    return { ok: false, reason: 'revoked' };
+  }
+  if (!hasGraceProof) return { ok: false, reason: 'stale' };
+
+  // Logout and password changes clear the grace record deliberately.
+  if (session.rotation_grace_until === null || !session.rotation_grace_refresh_token) {
+    return { ok: false, reason: 'revoked' };
+  }
+  if (session.rotation_grace_until <= now) {
+    revokeAllSessionsForAccount(session.account_id, now);
+    return { ok: false, reason: 'replayed' };
   }
 
-  const graceUntil = currentSession.rotation_grace_until;
-  const sealedToken = currentSession.rotation_grace_refresh_token;
+  const successor = findSessionById(session.replaced_by_session_id);
+  if (!isSessionUsable(successor)) return { ok: false, reason: 'stale' };
+  const refreshToken = unsealRotationGraceToken(session.rotation_grace_refresh_token);
+  if (!refreshToken) return { ok: false, reason: 'stale' };
 
-  if (
-    typeof graceUntil === 'number' &&
-    graceUntil > now &&
-    typeof sealedToken === 'string' &&
-    sealedToken.length > 0
-  ) {
-    const refreshToken = unsealRotationGraceToken(sealedToken);
-    const successor = findSessionById(currentSession.replaced_by_session_id);
-
-    if (refreshToken && successor && isSessionUsable(successor)) {
-      return {
-        ok: true,
-        reused: true,
-        accountId: currentSession.account_id,
-        sessionId: successor.id,
-        refreshToken
-      };
-    }
-  }
-
-  // Grace expired or artifact missing — treat as replay.
-  clearExpiredRotationGrace(currentSession.id);
-  return null;
+  return {
+    ok: true,
+    reused: true,
+    accountId: session.account_id,
+    sessionId: session.replaced_by_session_id,
+    refreshToken
+  };
 }
 
 export function rotateSession(input: RotationInput): RotationResult {
   const db = getBasicAuthDb();
-  const now = input.nowMs ?? Date.now();
-  const graceMs = input.graceMs ?? REFRESH_ROTATION_GRACE_MS;
+  // Serialize the eligibility read with the replacement write across SQLite connections.
+  return db.transaction((): RotationResult => {
+    const now = input.nowMs ?? Date.now();
+    const currentSession = findSessionById(input.currentSessionId);
+    if (!currentSession) return { ok: false, reason: 'not_found' };
 
-  const currentSession = findSessionById(input.currentSessionId);
-  if (!currentSession) {
-    return { ok: false, reason: 'not_found' };
-  }
-
-  if (currentSession.expires_at <= now) {
-    revokeSessionById(currentSession.id, now);
-    return { ok: false, reason: 'expired' };
-  }
-
-  const isSameTokenHash = safeHexEquals(
-    currentSession.refresh_token_hash,
-    input.currentRefreshHash
-  );
-
-  if (currentSession.revoked_at !== null) {
-    const reused = tryReuseRotatedSession(currentSession, isSameTokenHash, now);
-    if (reused) {
-      return reused;
+    if (currentSession.expires_at <= now) {
+      revokeSessionById(currentSession.id, now);
+      return { ok: false, reason: 'expired' };
     }
 
-    if (currentSession.replaced_by_session_id !== null && isSameTokenHash) {
+    const isSameTokenHash = safeHexEquals(currentSession.refresh_token_hash, input.currentRefreshHash);
+    if (currentSession.revoked_at !== null) {
+      return recoverRotatedSession(currentSession, isSameTokenHash, input.hasGraceProof === true, now);
+    }
+    if (!isSameTokenHash) {
       revokeAllSessionsForAccount(currentSession.account_id, now);
-      return {
-        ok: false,
-        reason: 'replayed'
-      };
+      return { ok: false, reason: 'replayed' };
     }
 
-    return { ok: false, reason: 'revoked' };
-  }
-
-  if (!isSameTokenHash) {
-    revokeAllSessionsForAccount(currentSession.account_id, now);
-    return {
-      ok: false,
-      reason: 'replayed'
-    };
-  }
-
-  const sealedGraceToken = sealRotationGraceToken(input.newRefreshToken);
-
-  db.transaction(() => {
+    const sealedGraceToken = sealRotationGraceToken(input.newRefreshToken);
     createAuthSession({
       accountId: currentSession.account_id,
       sessionId: input.newSessionId,
@@ -368,6 +333,7 @@ export function rotateSession(input: RotationInput): RotationResult {
       metadata: input.metadata
     });
 
+    const graceMs = input.graceMs ?? REFRESH_ROTATION_GRACE_MS;
     db.prepare(
       `UPDATE basic_auth_sessions
        SET revoked_at = ?,
@@ -376,14 +342,14 @@ export function rotateSession(input: RotationInput): RotationResult {
            rotation_grace_refresh_token = ?
        WHERE id = ?`
     ).run(now, input.newSessionId, now + graceMs, sealedGraceToken, currentSession.id);
-  })();
 
-  return {
-    ok: true,
-    reused: false,
-    accountId: currentSession.account_id,
-    sessionId: input.newSessionId
-  };
+    return {
+      ok: true,
+      reused: false,
+      accountId: currentSession.account_id,
+      sessionId: input.newSessionId
+    };
+  }).immediate();
 }
 
 export function updatePasswordAndRevokeSessions(accountId: string, newPasswordHash: string): void {
