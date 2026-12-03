@@ -27,6 +27,10 @@ This package registers:
 - provider-owned auth UI adapter + components
 - Client status and silent-refresh recovery adapters activate only while SSR auth is enabled and Basic Auth is selected; inactive modules preserve the active auth provider's adapters.
 
+## Workspace template links
+
+On OR3 Chat hosts with workspace templates and the SQLite workspace store, `/s/<slug>` keeps the selected template through Basic Auth registration or sign-in. New accounts receive the setup in their first personal workspace. Existing accounts confirm before creating a separate workspace. Registration rules and team invitations continue to use the provider's usual validation. Workspace owners publish links from **Dashboard → Workspaces → Share as template**.
+
 ## Lock page UI
 
 The auth UI adapter registers `signInComponent` for direct host requests. It uses
