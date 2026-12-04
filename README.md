@@ -29,7 +29,7 @@ This package registers:
 
 ## Workspace template links
 
-On OR3 Chat hosts with workspace templates and the SQLite workspace store, `/s/<slug>` keeps the selected template through Basic Auth registration or sign-in. New accounts receive the setup in their first personal workspace. Existing accounts confirm before creating a separate workspace. Registration rules and team invitations continue to use the provider's usual validation. Workspace owners publish links from **Dashboard → Workspaces → Share as template**.
+On OR3 Chat hosts with workspace templates and the SQLite workspace store, `/s/<slug>` keeps the selected template through Basic Auth registration or sign-in. New accounts receive the setup in their first personal workspace. Existing accounts confirm before creating a separate workspace. Registration rules and team invitations continue to use the provider's usual validation. Workspace owners publish links from **Dashboard → Workspaces → Share as template** and can choose a symbol or upload a square-cropped image for the landing page’s workspace icon and individual highlights. Highlights can also be custom text. Owners can choose a Banner, Full image or Simple header in the page editor. On first publish, they review the signup page in a full-screen preview before making the link live.
 
 ## Lock page UI
 
