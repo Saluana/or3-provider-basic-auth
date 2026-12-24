@@ -31,7 +31,8 @@ This package registers:
 
 `startAppSession` gives OR3's Mac app its own session, with the same cookies and lifetimes as signing in
 with a password. The host calls it only after the person agreed in their own browser and the app proved
-it is the one that asked. The browser and the app then sign out separately. Changing the password ends both.
+it is the one that asked. The browser and the app then sign out separately. Changing the password ends both, and through `appSessionVersion` also
+a sign-in the person has agreed to but not finished.
 
 ## Lock page UI
 

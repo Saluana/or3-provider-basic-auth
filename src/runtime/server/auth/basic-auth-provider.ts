@@ -105,5 +105,11 @@ export const basicAuthProvider: AuthProvider = {
     }
     await startSession(event, account);
     return {};
+  },
+
+  /** A new password changes this, so an agreement given before it no longer counts. */
+  async appSessionVersion(userId: string) {
+    const account = findAccountById(userId);
+    return account ? String(account.token_version) : null;
   }
 };

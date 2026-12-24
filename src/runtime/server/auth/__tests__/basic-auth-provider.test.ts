@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { H3Event } from 'h3';
 import { hashPassword } from '../../lib/password';
-import { createAccount, createAuthSession, findSessionById } from '../../lib/session-store';
+import { createAccount, createAuthSession, findSessionById, updatePasswordAndRevokeSessions } from '../../lib/session-store';
 import {
   signAccessToken,
   signRefreshToken,
@@ -170,5 +170,12 @@ describe('basicAuthProvider.startAppSession', () => {
     const session = await basicAuthProvider.getSession(eventWithCookies(sent));
     expect(session?.user.id).toBe(account.id);
     await expect(basicAuthProvider.startAppSession!(event, 'nobody')).resolves.toBeNull();
+
+    // A new password ends a sign-in that was agreed to before it.
+    const agreed = await basicAuthProvider.appSessionVersion!(account.id);
+    expect(agreed).toBe('0');
+    updatePasswordAndRevokeSessions(account.id, await hashPassword('password-5678'));
+    expect(await basicAuthProvider.appSessionVersion!(account.id)).not.toBe(agreed);
+    expect(await basicAuthProvider.appSessionVersion!('nobody')).toBeNull();
   });
 });
