@@ -12,6 +12,7 @@ import {
   findSessionById,
   isSessionUsable
 } from '../lib/session-store';
+import { startSession } from '../lib/start-session';
 import type { BasicAuthAccount } from '../db/schema';
 import type { BasicAccessTokenClaims } from '../lib/jwt';
 
@@ -91,5 +92,18 @@ export const basicAuthProvider: AuthProvider = {
     }
 
     return toProviderSession(refreshed.account, accessPayload);
+  },
+
+  /**
+   * Starts a separate session for the same person in OR3's Mac app, after they agreed to it in their
+   * own browser. The host checks that. Signing out of one leaves the other alone.
+   */
+  async startAppSession(event: H3Event, userId: string) {
+    const account = findAccountById(userId);
+    if (!account) {
+      return null;
+    }
+    await startSession(event, account);
+    return {};
   }
 };
