@@ -1,24 +1,14 @@
-import { randomUUID } from 'node:crypto';
 import { defineEventHandler, getHeader, setCookie, type H3Event } from 'h3';
 import { useRuntimeConfig } from '#imports';
 import { resolveRegistrationMode, validateInviteRegistration } from '~~/server/auth/registration';
 import { getAuthWorkspaceStore } from '~~/server/auth/store/registry';
 import { z } from 'zod';
-import { clearAuthCookies, setAccessCookie, setRefreshCookie } from '../../lib/cookies';
-import { getBasicAuthConfig } from '../../lib/config';
-import {
-  createInvalidCredentialsError,
-  createInvalidRequestError
-} from '../../lib/errors';
-import { signAccessToken, signRefreshToken, hashRefreshToken } from '../../lib/jwt';
+import { clearAuthCookies } from '../../lib/cookies';
+import { createInvalidCredentialsError } from '../../lib/errors';
 import { verifyPassword } from '../../lib/password';
 import { enforceBasicAuthRateLimit } from '../../lib/rate-limit';
-import {
-  createAuthSession,
-  findAccountByEmail,
-  normalizeEmail,
-  getSessionMetadataFromEvent
-} from '../../lib/session-store';
+import { findAccountByEmail, normalizeEmail } from '../../lib/session-store';
+import { startSession } from '../../lib/start-session';
 import { enforceMutationOriginPolicy } from '../../lib/request-security';
 import { assertBasicAuthReady, noStore, parseBodyWithSchema } from './_helpers';
 
@@ -64,36 +54,7 @@ export async function handleSignIn(event: H3Event) {
     ? await validateInviteRegistration({ event, store, mode: resolveRegistrationMode(runtimeConfig), email, inviteToken })
     : null;
 
-  const config = getBasicAuthConfig();
-  if (config.refreshTtlSeconds <= 0 || config.accessTtlSeconds <= 0) {
-    throw createInvalidRequestError();
-  }
-
-  const sessionId = randomUUID();
-  const refreshToken = await signRefreshToken({
-    sub: account.id,
-    sid: sessionId,
-    ver: account.token_version
-  });
-
-  createAuthSession({
-    accountId: account.id,
-    sessionId,
-    refreshTokenHash: hashRefreshToken(refreshToken),
-    expiresAtMs: Date.now() + config.refreshTtlSeconds * 1000,
-    metadata: getSessionMetadataFromEvent(event)
-  });
-
-  const accessToken = await signAccessToken({
-    sub: account.id,
-    sid: sessionId,
-    ver: account.token_version,
-    email: account.email,
-    display_name: account.display_name
-  });
-
-  setAccessCookie(event, accessToken, config.accessTtlSeconds);
-  setRefreshCookie(event, refreshToken, config.refreshTtlSeconds);
+  await startSession(event, account);
 
   if (invitation?.allowed && invitation.invite) {
     setCookie(event, 'or3_invite_token', invitation.invite.cookieValue ?? invitation.invite.token, {

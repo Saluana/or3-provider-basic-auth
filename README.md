@@ -27,6 +27,13 @@ This package registers:
 - provider-owned auth UI adapter + components
 - Client status and silent-refresh recovery adapters activate only while SSR auth is enabled and Basic Auth is selected; inactive modules preserve the active auth provider's adapters.
 
+## Signing in to the Mac app
+
+`startAppSession` gives OR3's Mac app its own session, with the same cookies and lifetimes as signing in
+with a password. The host calls it only after the person agreed in their own browser and the app proved
+it is the one that asked. The browser and the app then sign out separately. Changing the password ends both, and through `appSessionVersion` also
+a sign-in the person has agreed to but not finished.
+
 ## Lock page UI
 
 The auth UI adapter registers `signInComponent` for direct host requests. It uses

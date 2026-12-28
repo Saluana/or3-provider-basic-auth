@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { H3Event } from 'h3';
 import { hashPassword } from '../../lib/password';
-import { createAccount, createAuthSession, findSessionById } from '../../lib/session-store';
+import { createAccount, createAuthSession, findSessionById, updatePasswordAndRevokeSessions } from '../../lib/session-store';
 import {
   signAccessToken,
   signRefreshToken,
@@ -145,5 +145,37 @@ describe('basicAuthProvider.getSession', () => {
   it('returns null when neither access nor refresh cookies are usable', async () => {
     const session = await basicAuthProvider.getSession(eventWithCookies(''));
     expect(session).toBeNull();
+  });
+});
+
+describe('basicAuthProvider.startAppSession', () => {
+  it('gives the Mac app a session of its own that works, and nothing for an account that is gone', async () => {
+    process.env.OR3_BASIC_AUTH_DB_PATH = ':memory:';
+    resetBasicAuthDbForTests();
+    applyRuntimeConfigStub();
+    const account = createAccount({
+      email: 'mac@example.com', passwordHash: await hashPassword('password-1234'), displayName: 'Mac User'
+    });
+    const cookies: string[] = [];
+    const event = eventWithCookies('');
+    Object.assign(event.node.res, {
+      getHeader: () => cookies,
+      setHeader: (_name: string, value: string | string[]) => { cookies.splice(0, cookies.length, ...[value].flat()); },
+      removeHeader: () => { cookies.length = 0; },
+      appendHeader: (_name: string, value: string) => { cookies.push(value); }
+    });
+    await expect(basicAuthProvider.startAppSession!(event, account.id)).resolves.toEqual({});
+    expect(cookies.every(cookie => /HttpOnly/i.test(cookie))).toBe(true);
+    const sent = cookies.map(cookie => cookie.split(';')[0]).join('; ');
+    const session = await basicAuthProvider.getSession(eventWithCookies(sent));
+    expect(session?.user.id).toBe(account.id);
+    await expect(basicAuthProvider.startAppSession!(event, 'nobody')).resolves.toBeNull();
+
+    // A new password ends a sign-in that was agreed to before it.
+    const agreed = await basicAuthProvider.appSessionVersion!(account.id);
+    expect(agreed).toBe('0');
+    updatePasswordAndRevokeSessions(account.id, await hashPassword('password-5678'));
+    expect(await basicAuthProvider.appSessionVersion!(account.id)).not.toBe(agreed);
+    expect(await basicAuthProvider.appSessionVersion!('nobody')).toBeNull();
   });
 });
