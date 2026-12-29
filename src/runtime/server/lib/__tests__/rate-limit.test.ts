@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { H3Event } from 'h3';
 import {
   enforceBasicAuthAccountRateLimit,
@@ -31,6 +31,8 @@ function createEvent(input: { remoteAddress: string; headers?: Record<string, st
 }
 
 describe('basic-auth rate limit', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
   beforeEach(() => {
     vi.useRealTimers();
     process.env.OR3_BASIC_AUTH_DB_PATH = ':memory:';
@@ -116,6 +118,7 @@ describe('basic-auth rate limit', () => {
   });
 
   it('limits one refresh account across changing client addresses', () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
     (globalThis as typeof globalThis & { useRuntimeConfig?: unknown }).useRuntimeConfig = () => ({
       security: {
         proxy: {

@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { hashPassword } from '../password';
 import {
@@ -13,7 +16,6 @@ import {
 } from '../session-store';
 import { hashRefreshToken } from '../jwt';
 import { getBasicAuthDb, resetBasicAuthDbForTests } from '../../db/client';
-import { MAX_SESSION_ROWS_PER_ACCOUNT } from '../../../lib/constants';
 
 function applyRuntimeConfigStub() {
   (globalThis as typeof globalThis & { useRuntimeConfig?: unknown }).useRuntimeConfig = () => ({
@@ -62,7 +64,7 @@ describe('session store', () => {
     expect(isSessionUsable(findSessionById('sid-b'))).toBe(true);
   });
 
-  it('prunes expired rows and compacts an account at the retained-session ceiling', async () => {
+  it('prunes expired rows and preserves 10,000 live sessions during rotation', async () => {
     const account = createAccount({
       email: 'bounded@example.com',
       passwordHash: await hashPassword('pw-12345678')
@@ -91,7 +93,7 @@ describe('session store', () => {
       ) VALUES (?, ?, ?, ?, ?)`
     );
     db.transaction(() => {
-      for (let index = 1; index < MAX_SESSION_ROWS_PER_ACCOUNT; index += 1) {
+      for (let index = 1; index < 10_000; index += 1) {
         insert.run(`filler-${index}`, account.id, 'filler-hash', now + 60 * 60_000, now);
       }
     })();
@@ -102,17 +104,57 @@ describe('session store', () => {
           .prepare('SELECT COUNT(*) AS count FROM basic_auth_sessions WHERE account_id = ?')
           .get(account.id) as { count: number }
       ).count;
-    expect(countSessions()).toBe(MAX_SESSION_ROWS_PER_ACCOUNT);
+    expect(countSessions()).toBe(10_000);
 
-    createAuthSession({
-      accountId: account.id,
-      sessionId: 'compacted-session',
-      refreshTokenHash: hashRefreshToken('compacted-token'),
-      expiresAtMs: now + 60 * 60_000
+    const rotation = {
+      currentSessionId: 'current-session',
+      currentRefreshHash: hashRefreshToken('current-token'),
+      newSessionId: 'successor',
+      newRefreshHash: hashRefreshToken('next'),
+      newRefreshToken: 'next',
+      newExpiresAtMs: now + 60 * 60_000,
+      nowMs: now,
+      graceMs: 30_000
+    };
+    expect(rotateSession(rotation).ok).toBe(true);
+    expect(isSessionUsable(findSessionById('filler-1'))).toBe(true);
+    expect(rotateSession({ ...rotation, hasGraceProof: true })).toMatchObject({
+      ok: true, reused: true, sessionId: 'successor'
     });
+    expect(countSessions()).toBe(10_001);
+  });
 
-    expect(countSessions()).toBe(1);
-    expect(isSessionUsable(findSessionById('compacted-session'))).toBe(true);
+  it('upgrades a populated v3 database without blocking on the expired backlog', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'basic-auth-v3-'));
+    process.env.OR3_BASIC_AUTH_DB_PATH = join(dir, 'auth.sqlite');
+    try {
+      const account = createAccount({ email: 'migration@example.com', passwordHash: 'hash' });
+      const db = getBasicAuthDb();
+      db.exec('DROP TRIGGER basic_auth_sessions_bound_before_insert; PRAGMA user_version = 3');
+      const now = Date.now();
+      const insert = db.prepare(`INSERT INTO basic_auth_sessions
+        (id, account_id, refresh_token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)`);
+      db.transaction(() => {
+        for (let i = 0; i < 1000; i++) insert.run(String(i), account.id, 'hash', now - 1, now - 100);
+        insert.run('live', account.id, 'hash', now + 60_000, now);
+      })();
+      resetBasicAuthDbForTests();
+      const migrated = getBasicAuthDb();
+      expect(migrated.pragma('user_version', { simple: true })).toBe(4);
+      const expired = migrated.prepare('SELECT count(*) FROM basic_auth_sessions WHERE expires_at <= ?').pluck();
+      expect(expired.get(now)).toBe(1000);
+      for (let i = 1; i <= 4; i++) {
+        createAuthSession({
+          accountId: account.id, sessionId: 'new-' + i, refreshTokenHash: 'hash', expiresAtMs: now + 60_000
+        });
+        expect(expired.get(now)).toBe(Math.max(0, 1000 - i * 256));
+      }
+      expect(isSessionUsable(findSessionById('live'))).toBe(true);
+    } finally {
+      resetBasicAuthDbForTests();
+      process.env.OR3_BASIC_AUTH_DB_PATH = ':memory:';
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('rolls account creation back when session creation fails', async () => {

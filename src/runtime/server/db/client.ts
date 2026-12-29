@@ -1,7 +1,6 @@
 import { dirname } from 'node:path';
 import { chmodSync, mkdirSync } from 'node:fs';
 import Database from 'better-sqlite3';
-import { MAX_SESSION_ROWS_PER_ACCOUNT } from '../../lib/constants';
 import { getBasicAuthConfig } from '../lib/config';
 
 let dbSingleton: Database.Database | null = null;
@@ -90,27 +89,22 @@ function runMigrations(db: Database.Database): void {
   }
 
   if (version < 4) {
-    // Keep session storage bounded at its insertion boundary. Expired rows no
-    // longer contribute to replay protection, because their signed refresh
-    // tokens are also expired. At the hard account ceiling, removing every
-    // predecessor invalidates all old tokens before the new session is added.
-    db.exec(`
-      CREATE TRIGGER IF NOT EXISTS basic_auth_sessions_bound_before_insert
-      BEFORE INSERT ON basic_auth_sessions
-      BEGIN
-        DELETE FROM basic_auth_sessions
-        WHERE expires_at <= NEW.created_at;
-
-        DELETE FROM basic_auth_sessions
-        WHERE account_id = NEW.account_id
-          AND (
-            SELECT COUNT(*)
-            FROM basic_auth_sessions
-            WHERE account_id = NEW.account_id
-          ) >= ${MAX_SESSION_ROWS_PER_ACCOUNT};
-      END;
-    `);
-    db.pragma('user_version = 4');
+    // Amortize cleanup of existing databases. Keep unexpired predecessors
+    // for grace recovery, replay detection and sign-out chain traversal.
+    db.transaction(() => {
+      db.exec(`
+        CREATE TRIGGER IF NOT EXISTS basic_auth_sessions_bound_before_insert
+        BEFORE INSERT ON basic_auth_sessions
+        BEGIN
+          DELETE FROM basic_auth_sessions WHERE rowid IN (
+            SELECT rowid FROM basic_auth_sessions
+            WHERE expires_at <= NEW.created_at
+            ORDER BY expires_at LIMIT 256
+          );
+        END;
+      `);
+      db.pragma('user_version = 4');
+    })();
   }
 }
 

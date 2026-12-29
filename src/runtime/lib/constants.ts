@@ -22,11 +22,5 @@ export const LEGACY_REFRESH_COOKIE_PATH = '/api/basic-auth';
  */
 export const REFRESH_ROTATION_GRACE_MS = 30_000;
 
-/**
- * Hard ceiling for retained session rows belonging to one account. Reaching
- * the ceiling compacts that account to the session currently being created.
- */
-export const MAX_SESSION_ROWS_PER_ACCOUNT = 10_000;
-
 /** One-shot sessionStorage flag: a password change signs the user out and reloads, so the sign-in screen shows the notice. */
 export const PASSWORD_UPDATED_NOTICE_KEY = 'or3:basic-auth-password-updated';
