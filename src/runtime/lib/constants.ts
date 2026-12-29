@@ -1,20 +1,26 @@
 export const BASIC_AUTH_PROVIDER_ID = 'basic-auth';
 
-export const ACCESS_COOKIE_NAME = 'or3_access';
-export const REFRESH_COOKIE_NAME = 'or3_refresh';
+export const HOST_COOKIE_PREFIX = '__Host-';
+export const ACCESS_COOKIE_NAME = `${HOST_COOKIE_PREFIX}or3_access`;
+export const REFRESH_COOKIE_NAME = `${HOST_COOKIE_PREFIX}or3_refresh`;
+export const REFRESH_PROOF_COOKIE_NAME = `${HOST_COOKIE_PREFIX}or3_refresh_proof`;
+
+/** Non-production names, also cleared during the production security cutover. */
+export const LEGACY_ACCESS_COOKIE_NAME = 'or3_access';
+export const LEGACY_REFRESH_COOKIE_NAME = 'or3_refresh';
+export const LEGACY_REFRESH_PROOF_COOKIE_NAME = 'or3_refresh_proof';
 
 export const DEFAULT_ACCESS_TTL_SECONDS = 900;
 export const DEFAULT_REFRESH_TTL_SECONDS = 60 * 60 * 24 * 30;
 
 export const ACCESS_COOKIE_PATH = '/';
 /**
- * Refresh cookies are scoped to `/api` so session resolution (`/api/auth/session`)
- * can transparently rotate expired access tokens. Previously `/api/basic-auth`
- * prevented that recovery path.
+ * `__Host-` cookies must use `/`. Automatic refresh is restricted to the
+ * canonical session endpoint by the provider instead of relying on cookie path.
  */
-export const REFRESH_COOKIE_PATH = '/api';
-/** Legacy path from earlier builds; cleared on set/clear for migration. */
-export const LEGACY_REFRESH_COOKIE_PATH = '/api/basic-auth';
+export const REFRESH_COOKIE_PATH = '/';
+/** Paths used by earlier builds; cleared on set/clear for migration. */
+export const LEGACY_REFRESH_COOKIE_PATHS = ['/api', '/api/basic-auth'] as const;
 
 /**
  * Concurrent refresh requests within this window reuse the successor tokens

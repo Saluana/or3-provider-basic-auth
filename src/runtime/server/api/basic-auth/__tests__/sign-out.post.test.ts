@@ -5,8 +5,8 @@ import type { AddressInfo } from 'node:net';
 import { createApp, eventHandler, toNodeListener } from 'h3';
 import { resetBasicAuthRateLimitStore } from '../../../lib/rate-limit';
 import { resetBasicAuthDbForTests } from '../../../db/client';
-import { ACCESS_COOKIE_NAME, REFRESH_COOKIE_NAME } from '../../../../lib/constants';
 import { handleSignOut } from '../sign-out.post';
+import { accessCookieName, refreshCookieName } from '../../../lib/cookies';
 import { hashRefreshToken, signAccessToken, signRefreshToken } from '../../../lib/jwt';
 import { createAccountAndSession, findSessionById, rotateSession } from '../../../lib/session-store';
 import {
@@ -69,9 +69,9 @@ async function seedSession(): Promise<SeededSession> {
 }
 
 function authCookies(session: SeededSession, includeAccess = true): Record<string, string> {
-  const parts = [`${REFRESH_COOKIE_NAME}=${session.refreshToken}`];
+  const parts = [`${refreshCookieName()}=${session.refreshToken}`];
   if (includeAccess) {
-    parts.unshift(`${ACCESS_COOKIE_NAME}=${session.accessToken}`);
+    parts.unshift(`${accessCookieName()}=${session.accessToken}`);
   }
   return { cookie: parts.join('; ') };
 }
@@ -81,8 +81,8 @@ function setAuthCookieValues(response: Response): string[] {
     .getSetCookie()
     .filter(
       (cookie) =>
-        cookie.startsWith(`${ACCESS_COOKIE_NAME}=`) ||
-        cookie.startsWith(`${REFRESH_COOKIE_NAME}=`)
+        cookie.startsWith(`${accessCookieName()}=`) ||
+        cookie.startsWith(`${refreshCookieName()}=`)
     )
     .map((cookie) => cookie.slice(cookie.indexOf('=') + 1).split(';')[0]);
 }

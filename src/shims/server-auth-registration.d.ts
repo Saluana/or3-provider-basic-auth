@@ -3,6 +3,7 @@ declare module '~~/server/auth/registration' {
   import type { AuthWorkspaceStore } from '~~/server/auth/store/types';
 
   export type RegistrationMode = 'open' | 'invite_only' | 'disabled';
+  export const INVITE_TOKEN_COOKIE: string;
 
   export type RegistrationDecision =
     | { allowed: true; mode: RegistrationMode; invite: null }
