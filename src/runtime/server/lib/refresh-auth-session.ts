@@ -14,6 +14,10 @@ import {
   getSessionMetadataFromEvent,
   rotateSession
 } from './session-store';
+import {
+  enforceBasicAuthAccountRateLimit,
+  enforceBasicAuthRateLimit
+} from './rate-limit';
 import type { BasicAuthAccount } from '../db/schema';
 
 export type RefreshAuthSessionFailureReason =
@@ -45,6 +49,10 @@ export type RefreshAuthSessionResult =
  * access token. Does not set cookies — callers decide whether to write them.
  */
 export async function refreshAuthSession(event: H3Event): Promise<RefreshAuthSessionResult> {
+  // This shared boundary covers both the explicit endpoint and transparent
+  // provider recovery. Count untrusted attempts by the trusted client address.
+  enforceBasicAuthRateLimit(event, 'basic-auth:refresh');
+
   const refreshToken = getRefreshTokenFromEvent(event);
   if (!refreshToken) {
     return { ok: false, reason: 'missing_token' };
@@ -59,6 +67,10 @@ export async function refreshAuthSession(event: H3Event): Promise<RefreshAuthSes
   if (!account || account.token_version !== claims.ver) {
     return { ok: false, reason: 'account' };
   }
+
+  // A stable account quota prevents address rotation from restoring the
+  // persistent-write primitive once a valid refresh token has been resolved.
+  enforceBasicAuthAccountRateLimit(event, 'basic-auth:refresh', account.id);
 
   const config = getBasicAuthConfig();
   const newSessionId = randomUUID();

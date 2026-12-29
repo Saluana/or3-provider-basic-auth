@@ -91,9 +91,17 @@ function pruneSqliteRateLimitStore(now: number): void {
 }
 
 function enforceInMemoryRateLimit(event: H3Event, operation: Operation, now: number): void {
+  enforceInMemoryRateLimitForSubject(event, operation, getClientIp(event), now);
+}
+
+function enforceInMemoryRateLimitForSubject(
+  event: H3Event,
+  operation: Operation,
+  subject: string,
+  now: number
+): void {
   pruneRateLimitStore(now);
 
-  const subject = getClientIp(event);
   const key = getKey(subject, operation);
   const rule = RULES[operation];
   const windowStart = now - rule.windowMs;
@@ -128,9 +136,17 @@ function enforceInMemoryRateLimit(event: H3Event, operation: Operation, now: num
 }
 
 function enforceSqliteRateLimit(event: H3Event, operation: Operation, now: number): void {
+  enforceSqliteRateLimitForSubject(event, operation, getClientIp(event), now);
+}
+
+function enforceSqliteRateLimitForSubject(
+  event: H3Event,
+  operation: Operation,
+  subject: string,
+  now: number
+): void {
   pruneSqliteRateLimitStore(now);
 
-  const subject = getClientIp(event);
   const rule = RULES[operation];
   const windowStart = Math.floor(now / rule.windowMs) * rule.windowMs;
   const windowKey = getWindowKey(subject, operation, windowStart);
@@ -193,6 +209,22 @@ export function enforceBasicAuthRateLimit(event: H3Event, operation: Operation):
   }
 
   enforceSqliteRateLimit(event, operation, now);
+}
+
+/** Stable account quota that cannot be bypassed by changing client addresses. */
+export function enforceBasicAuthAccountRateLimit(
+  event: H3Event,
+  operation: Operation,
+  accountId: string
+): void {
+  const now = Date.now();
+  const subject = `account:${accountId}`;
+  if (resolveRateLimitBackend() === 'memory') {
+    enforceInMemoryRateLimitForSubject(event, operation, subject, now);
+    return;
+  }
+
+  enforceSqliteRateLimitForSubject(event, operation, subject, now);
 }
 
 export function resetBasicAuthRateLimitStore(): void {

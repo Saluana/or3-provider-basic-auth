@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { H3Event } from 'h3';
 import {
+  enforceBasicAuthAccountRateLimit,
   enforceBasicAuthRateLimit,
   getBasicAuthRateLimitStoreSizeForTests,
   resetBasicAuthRateLimitStore
@@ -30,6 +31,8 @@ function createEvent(input: { remoteAddress: string; headers?: Record<string, st
 }
 
 describe('basic-auth rate limit', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
   beforeEach(() => {
     vi.useRealTimers();
     process.env.OR3_BASIC_AUTH_DB_PATH = ':memory:';
@@ -112,5 +115,44 @@ describe('basic-auth rate limit', () => {
     }
 
     expect(false).toBe(true);
+  });
+
+  it('limits one refresh account across changing client addresses', () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+    (globalThis as typeof globalThis & { useRuntimeConfig?: unknown }).useRuntimeConfig = () => ({
+      security: {
+        proxy: {
+          trustProxy: false
+        }
+      }
+    });
+
+    for (let i = 0; i < 120; i += 1) {
+      enforceBasicAuthAccountRateLimit(
+        createEvent({ remoteAddress: `10.0.${Math.floor(i / 255)}.${i % 255}` }),
+        'basic-auth:refresh',
+        'account-a'
+      );
+    }
+
+    try {
+      enforceBasicAuthAccountRateLimit(
+        createEvent({ remoteAddress: '203.0.113.10' }),
+        'basic-auth:refresh',
+        'account-a'
+      );
+      throw new Error('Expected rate limit error');
+    } catch (error: unknown) {
+      const h3Error = error as { statusCode?: number };
+      expect(h3Error.statusCode).toBe(429);
+    }
+
+    expect(() =>
+      enforceBasicAuthAccountRateLimit(
+        createEvent({ remoteAddress: '203.0.113.10' }),
+        'basic-auth:refresh',
+        'account-b'
+      )
+    ).not.toThrow();
   });
 });
