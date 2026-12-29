@@ -12,7 +12,8 @@ import {
   revokeAllSessionsForAccount
 } from '../session-store';
 import { hashRefreshToken } from '../jwt';
-import { resetBasicAuthDbForTests } from '../../db/client';
+import { getBasicAuthDb, resetBasicAuthDbForTests } from '../../db/client';
+import { MAX_SESSION_ROWS_PER_ACCOUNT } from '../../../lib/constants';
 
 function applyRuntimeConfigStub() {
   (globalThis as typeof globalThis & { useRuntimeConfig?: unknown }).useRuntimeConfig = () => ({
@@ -59,6 +60,59 @@ describe('session store', () => {
     expect(result.ok).toBe(true);
     expect(findSessionById('sid-a')?.revoked_at).not.toBeNull();
     expect(isSessionUsable(findSessionById('sid-b'))).toBe(true);
+  });
+
+  it('prunes expired rows and compacts an account at the retained-session ceiling', async () => {
+    const account = createAccount({
+      email: 'bounded@example.com',
+      passwordHash: await hashPassword('pw-12345678')
+    });
+    const now = Date.now();
+
+    createAuthSession({
+      accountId: account.id,
+      sessionId: 'expired-session',
+      refreshTokenHash: hashRefreshToken('expired-token'),
+      expiresAtMs: now - 1
+    });
+    createAuthSession({
+      accountId: account.id,
+      sessionId: 'current-session',
+      refreshTokenHash: hashRefreshToken('current-token'),
+      expiresAtMs: now + 60 * 60_000
+    });
+
+    expect(findSessionById('expired-session')).toBeNull();
+
+    const db = getBasicAuthDb();
+    const insert = db.prepare(
+      `INSERT INTO basic_auth_sessions (
+        id, account_id, refresh_token_hash, expires_at, created_at
+      ) VALUES (?, ?, ?, ?, ?)`
+    );
+    db.transaction(() => {
+      for (let index = 1; index < MAX_SESSION_ROWS_PER_ACCOUNT; index += 1) {
+        insert.run(`filler-${index}`, account.id, 'filler-hash', now + 60 * 60_000, now);
+      }
+    })();
+
+    const countSessions = () =>
+      (
+        db
+          .prepare('SELECT COUNT(*) AS count FROM basic_auth_sessions WHERE account_id = ?')
+          .get(account.id) as { count: number }
+      ).count;
+    expect(countSessions()).toBe(MAX_SESSION_ROWS_PER_ACCOUNT);
+
+    createAuthSession({
+      accountId: account.id,
+      sessionId: 'compacted-session',
+      refreshTokenHash: hashRefreshToken('compacted-token'),
+      expiresAtMs: now + 60 * 60_000
+    });
+
+    expect(countSessions()).toBe(1);
+    expect(isSessionUsable(findSessionById('compacted-session'))).toBe(true);
   });
 
   it('rolls account creation back when session creation fails', async () => {
