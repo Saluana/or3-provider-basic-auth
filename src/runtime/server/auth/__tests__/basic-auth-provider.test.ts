@@ -115,7 +115,8 @@ describe('basicAuthProvider.getSession', () => {
       method: 'GET',
       node: {
         req: {
-          url: '/api/auth/session',
+          originalUrl: '/api/auth/session?check=1',
+          url: '/',
           headers: {
             cookie: `or3_refresh=${refreshToken}`
           },

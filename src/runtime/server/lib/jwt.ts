@@ -121,6 +121,12 @@ export function getAccessTokenFromEvent(event: Parameters<typeof getCookie>[0]):
   return getCookie(event, accessCookieName()) ?? null;
 }
 
+// H3 strips the mount path from req.url before dispatching a handler.
+export function authRequestPath(event: Parameters<typeof getCookie>[0]): string {
+  const request = event.node.req;
+  return (request.originalUrl ?? request.url ?? '').split('?', 1)[0] ?? '';
+}
+
 const REFRESH_COOKIE_ENDPOINTS = new Set([
   '/api/auth/session',
   '/api/basic-auth/refresh',
@@ -128,15 +134,7 @@ const REFRESH_COOKIE_ENDPOINTS = new Set([
 ]);
 
 export function getRefreshTokenFromEvent(event: Parameters<typeof getCookie>[0]): string | null {
-  const requestTarget = event.node.req.url;
-  if (!requestTarget) return null;
-
-  let pathname: string;
-  try {
-    pathname = new URL(requestTarget, 'http://localhost').pathname;
-  } catch {
-    return null;
-  }
+  const pathname = authRequestPath(event);
   if (!REFRESH_COOKIE_ENDPOINTS.has(pathname)) return null;
 
   return getCookie(event, refreshCookieName()) ?? null;

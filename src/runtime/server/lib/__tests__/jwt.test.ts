@@ -10,7 +10,7 @@ import {
   verifyAccessToken,
   verifyRefreshToken
 } from '../jwt';
-import { setAccessCookie, setRefreshCookie } from '../cookies';
+import { clearAuthCookies, setAccessCookie, setRefreshCookie } from '../cookies';
 
 function applyRuntimeConfigStub() {
   (globalThis as typeof globalThis & { useRuntimeConfig?: unknown }).useRuntimeConfig = () => ({
@@ -203,6 +203,27 @@ describe('jwt helpers', () => {
     expect(issued.every(cookie => /; Secure/i.test(cookie))).toBe(true);
     expect(issued.every(cookie => /; Path=\/(?:;|$)/i.test(cookie))).toBe(true);
     expect(issued.every(cookie => !/; Domain=/i.test(cookie))).toBe(true);
+
+    cookies.length = 0;
+    clearAuthCookies(event);
+    const cleared = cookies.filter(cookie => cookie.startsWith('__Host-'));
+    expect(cleared).toHaveLength(3);
+    for (const cookie of cleared) {
+      expect(cookie).toContain('Max-Age=0');
+      expect(cookie).toContain('Secure');
+      expect(cookie).toMatch(/; Path=\/(?:;|$)/);
+      expect(cookie).not.toContain('Domain=');
+    }
+  });
+
+  it('requires a new production sign-in for an unprefixed refresh cookie', () => {
+    process.env.NODE_ENV = 'production';
+    const event = {
+      node: { req: { originalUrl: '/api/auth/session', url: '/', headers: { cookie: 'or3_refresh=old' } } }
+    } as unknown as H3Event;
+    expect(getRefreshTokenFromEvent(event)).toBeNull();
+    event.node.req.headers.cookie += '; __Host-or3_refresh=current';
+    expect(getRefreshTokenFromEvent(event)).toBe('current');
   });
 
   it('hashes refresh tokens deterministically', () => {

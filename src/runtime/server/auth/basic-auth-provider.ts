@@ -2,6 +2,7 @@ import type { H3Event } from 'h3';
 import type { AuthProvider } from '~~/server/auth/types';
 import { BASIC_AUTH_PROVIDER_ID } from '../../lib/constants';
 import {
+  authRequestPath,
   getAccessTokenFromEvent,
   getRefreshTokenFromEvent,
   verifyAccessToken
@@ -31,12 +32,6 @@ function toProviderSession(
     expiresAt: new Date((payload.exp ?? 0) * 1000),
     claims: payload
   };
-}
-
-function isCanonicalSessionRequest(event: H3Event): boolean {
-  const requestTarget = event.node.req.url;
-  if (!requestTarget) return false;
-  return requestTarget.split('?', 1)[0] === '/api/auth/session';
 }
 
 async function resolveFromAccessToken(event: H3Event) {
@@ -78,7 +73,7 @@ export const basicAuthProvider: AuthProvider = {
 
     // The refresh cookie must use Path=/ for the __Host- contract. Keep its
     // automatic use scoped server-side to the canonical session endpoint.
-    if (!isCanonicalSessionRequest(event) || !getRefreshTokenFromEvent(event)) {
+    if (authRequestPath(event) !== '/api/auth/session' || !getRefreshTokenFromEvent(event)) {
       return null;
     }
 

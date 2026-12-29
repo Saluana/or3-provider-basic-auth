@@ -57,7 +57,7 @@ function refreshCookieBase() {
     httpOnly: true as const,
     sameSite: 'lax' as const,
     secure: isProduction(),
-    path: REFRESH_COOKIE_PATH
+    path: isProduction() ? REFRESH_COOKIE_PATH : '/api'
   };
 }
 
@@ -119,7 +119,7 @@ export function setRefreshCookie(event: H3Event, token: string, maxAgeSeconds: n
       [REFRESH_COOKIE_PATH, ...LEGACY_REFRESH_COOKIE_PATHS]
     );
   } else {
-    deleteCookieAtPaths(event, refreshCookieName(), LEGACY_REFRESH_COOKIE_PATHS);
+    deleteCookieAtPaths(event, refreshCookieName(), ['/api/basic-auth']);
   }
 
   const options = { ...refreshCookieBase(), maxAge: maxAgeSeconds };
@@ -140,12 +140,8 @@ export function clearAuthCookies(event: H3Event): void {
   deleteCookie(event, refreshProofCookieName(), options);
 
   if (!isProduction()) {
-    deleteCookieAtPaths(event, refreshCookieName(), LEGACY_REFRESH_COOKIE_PATHS);
-    deleteCookieAtPaths(
-      event,
-      refreshProofCookieName(),
-      LEGACY_REFRESH_COOKIE_PATHS
-    );
+    deleteCookieAtPaths(event, refreshCookieName(), ['/api/basic-auth']);
+    deleteCookieAtPaths(event, refreshProofCookieName(), ['/api/basic-auth']);
   }
   clearUnprefixedProductionCookies(event);
 }
