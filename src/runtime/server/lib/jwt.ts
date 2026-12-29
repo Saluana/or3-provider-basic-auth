@@ -121,7 +121,24 @@ export function getAccessTokenFromEvent(event: Parameters<typeof getCookie>[0]):
   return getCookie(event, accessCookieName()) ?? null;
 }
 
+const REFRESH_COOKIE_ENDPOINTS = new Set([
+  '/api/auth/session',
+  '/api/basic-auth/refresh',
+  '/api/basic-auth/sign-out'
+]);
+
 export function getRefreshTokenFromEvent(event: Parameters<typeof getCookie>[0]): string | null {
+  const requestTarget = event.node.req.url;
+  if (!requestTarget) return null;
+
+  let pathname: string;
+  try {
+    pathname = new URL(requestTarget, 'http://localhost').pathname;
+  } catch {
+    return null;
+  }
+  if (!REFRESH_COOKIE_ENDPOINTS.has(pathname)) return null;
+
   return getCookie(event, refreshCookieName()) ?? null;
 }
 

@@ -1,4 +1,5 @@
 import { defineEventHandler, deleteCookie, type H3Event } from 'h3';
+import { INVITE_TOKEN_COOKIE } from '~~/server/auth/registration';
 import { revokeHostActivationsForUser } from '~~/server/utils/plugins/isolation/activation-registry';
 import { clearAuthCookies } from '../../lib/cookies';
 import {
@@ -87,7 +88,12 @@ export async function handleSignOut(event: H3Event) {
   clearAuthCookies(event);
   // A finished signup leaves its invite here for the new session; once the
   // user signs out it would wrongly apply to the next signup in this browser.
-  deleteCookie(event, 'or3_invite_token', { httpOnly: true, sameSite: 'lax', path: '/' });
+  deleteCookie(event, INVITE_TOKEN_COOKIE, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production',
+    path: '/'
+  });
   return { ok: true };
 }
 

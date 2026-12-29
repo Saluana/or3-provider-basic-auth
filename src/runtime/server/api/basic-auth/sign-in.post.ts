@@ -1,6 +1,10 @@
 import { defineEventHandler, getHeader, setCookie, type H3Event } from 'h3';
 import { useRuntimeConfig } from '#imports';
-import { resolveRegistrationMode, validateInviteRegistration } from '~~/server/auth/registration';
+import {
+  INVITE_TOKEN_COOKIE,
+  resolveRegistrationMode,
+  validateInviteRegistration
+} from '~~/server/auth/registration';
 import { getAuthWorkspaceStore } from '~~/server/auth/store/registry';
 import { z } from 'zod';
 import { clearAuthCookies } from '../../lib/cookies';
@@ -57,7 +61,7 @@ export async function handleSignIn(event: H3Event) {
   await startSession(event, account);
 
   if (invitation?.allowed && invitation.invite) {
-    setCookie(event, 'or3_invite_token', invitation.invite.cookieValue ?? invitation.invite.token, {
+    setCookie(event, INVITE_TOKEN_COOKIE, invitation.invite.cookieValue ?? invitation.invite.token, {
       httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production',
       path: '/', maxAge: Math.min(600, invitation.invite.payload.exp - Math.floor(Date.now() / 1000)),
     });

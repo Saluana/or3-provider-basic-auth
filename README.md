@@ -252,8 +252,8 @@ Strict-mode behavior:
 - Invite links (`/?invite=TOKEN`, copied from Admin → Workspaces, or carried in the lock page's `next`) open registration for signed-out visitors with the token filled in. The token is removed from the address bar on first read and kept in memory for that page; only one mounted auth control (sidebar, mobile More sheet or lock page) opens registration per link. On mobile the account control lives in More, so registration opens when the visitor opens More. This invite-link handoff requires published `or3-provider-basic-auth@0.0.11` or later.
 - Basic Auth account and initial refresh-session rows are created in one local SQLite transaction.
 - Access JWTs are short-lived and validated by `basicAuthProvider.getSession(event)`.
-- Each refresh rotates the session atomically. A second tab can recover the same successor during the grace period by presenting the matching HttpOnly `or3_refresh_proof` cookie. A verified replay after that period revokes the account’s active sessions.
-- Both refresh cookies are scoped to `/api` so `/api/auth/session` can renew an expired access token. Existing active sessions obtain their proof cookie on their next refresh.
+- Each refresh rotates the session atomically. A second tab can recover the same successor during the grace period by presenting the matching HttpOnly refresh-proof cookie. A verified replay after that period revokes the account’s active sessions.
+- Production access, refresh, refresh-proof, and invitation cookies use browser-enforced `__Host-` names with `Secure` and `Path=/`; unprefixed cookies are never accepted there. Local HTTP development retains scoped unprefixed names. Automatic refresh remains restricted server-side to `/api/auth/session`, while explicit refresh and sign-out continue to consume the root-path refresh cookie.
 - Sign-out never refreshes the session: the user is resolved without rotation, and revoking a token also revokes the sessions it was rotated into and clears their rotation grace, so a replayed predecessor cannot recover a successor after logout.
 - The SQLite DB file and directory are hardened to mode `0600`/`0700`; the DB uses WAL journaling.
 

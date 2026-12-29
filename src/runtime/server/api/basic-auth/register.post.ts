@@ -4,6 +4,7 @@ import { createError, defineEventHandler, setCookie, type H3Event } from 'h3';
 import { z } from 'zod';
 import { getAuthWorkspaceStore } from '~~/server/auth/store/registry';
 import {
+  INVITE_TOKEN_COOKIE,
   getInviteTokenFromEvent,
   resolveRegistrationMode,
   validateInviteRegistration,
@@ -178,7 +179,7 @@ export async function handleRegister(event: H3Event) {
   setRefreshCookie(event, refreshToken, config.refreshTtlSeconds);
 
   if (inviteCookie) {
-    setCookie(event, 'or3_invite_token', inviteCookie, {
+    setCookie(event, INVITE_TOKEN_COOKIE, inviteCookie, {
       httpOnly: true,
       sameSite: 'lax',
       secure: process.env.NODE_ENV === 'production',

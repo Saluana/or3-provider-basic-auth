@@ -1,13 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
+import type { H3Event } from 'h3';
 import {
   getAccessTokenFromEvent,
+  getRefreshTokenFromEvent,
   hashRefreshToken,
   signAccessToken,
   signRefreshToken,
   verifyAccessToken,
   verifyRefreshToken
 } from '../jwt';
+import { setAccessCookie, setRefreshCookie } from '../cookies';
 
 function applyRuntimeConfigStub() {
   (globalThis as typeof globalThis & { useRuntimeConfig?: unknown }).useRuntimeConfig = () => ({
@@ -19,7 +22,10 @@ function applyRuntimeConfigStub() {
 }
 
 describe('jwt helpers', () => {
+  let originalNodeEnv: string | undefined;
+
   beforeEach(() => {
+    originalNodeEnv = process.env.NODE_ENV;
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
     process.env.OR3_BASIC_AUTH_JWT_SECRET = 'test-jwt-secret';
@@ -34,6 +40,8 @@ describe('jwt helpers', () => {
   afterEach(() => {
     vi.useRealTimers();
     delete process.env.OR3_PLUGIN_DEV_COOKIE_SCOPE;
+    if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = originalNodeEnv;
   });
 
   it('signs and verifies access tokens', async () => {
@@ -133,6 +141,68 @@ describe('jwt helpers', () => {
     expect(getAccessTokenFromEvent(event)).toBe('local');
     process.env.OR3_PLUGIN_DEV_COOKIE_SCOPE = 'profile2';
     expect(getAccessTokenFromEvent(event)).toBe('other');
+  });
+
+  it('accepts only the host-prefixed access cookie in production', () => {
+    process.env.NODE_ENV = 'production';
+    const event = {
+      node: {
+        req: {
+          headers: {
+            cookie: 'or3_access=attacker; __Host-or3_access=application'
+          }
+        }
+      }
+    } as unknown as Parameters<typeof getAccessTokenFromEvent>[0];
+
+    expect(getAccessTokenFromEvent(event)).toBe('application');
+    event.node.req.headers.cookie = 'or3_access=attacker';
+    expect(getAccessTokenFromEvent(event)).toBeNull();
+  });
+
+  it('reads refresh cookies only on their server-side endpoints', () => {
+    const event = {
+      node: {
+        req: {
+          url: '/api/private',
+          headers: { cookie: 'or3_refresh=refresh-token' }
+        }
+      }
+    } as unknown as Parameters<typeof getRefreshTokenFromEvent>[0];
+
+    expect(getRefreshTokenFromEvent(event)).toBeNull();
+    event.node.req.url = '/api/basic-auth/refresh';
+    expect(getRefreshTokenFromEvent(event)).toBe('refresh-token');
+  });
+
+  it('issues production auth cookies with the host-prefix contract', () => {
+    process.env.NODE_ENV = 'production';
+    const cookies: string[] = [];
+    const event = {
+      node: {
+        res: {
+          getHeader: () => cookies,
+          setHeader: (_name: string, value: string | string[]) => {
+            cookies.splice(0, cookies.length, ...[value].flat());
+          },
+          removeHeader: () => { cookies.length = 0; },
+          appendHeader: (_name: string, value: string) => { cookies.push(value); }
+        }
+      }
+    } as unknown as H3Event;
+
+    setAccessCookie(event, 'access', 60);
+    setRefreshCookie(event, 'refresh', 120);
+
+    const issued = cookies.filter(cookie => !cookie.split(';', 1)[0]?.endsWith('='));
+    expect(issued.map(cookie => cookie.split('=')[0])).toEqual([
+      '__Host-or3_access',
+      '__Host-or3_refresh',
+      '__Host-or3_refresh_proof'
+    ]);
+    expect(issued.every(cookie => /; Secure/i.test(cookie))).toBe(true);
+    expect(issued.every(cookie => /; Path=\/(?:;|$)/i.test(cookie))).toBe(true);
+    expect(issued.every(cookie => !/; Domain=/i.test(cookie))).toBe(true);
   });
 
   it('hashes refresh tokens deterministically', () => {

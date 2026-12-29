@@ -33,6 +33,12 @@ function toProviderSession(
   };
 }
 
+function isCanonicalSessionRequest(event: H3Event): boolean {
+  const requestTarget = event.node.req.url;
+  if (!requestTarget) return false;
+  return requestTarget.split('?', 1)[0] === '/api/auth/session';
+}
+
 async function resolveFromAccessToken(event: H3Event) {
   const accessToken = getAccessTokenFromEvent(event);
   if (!accessToken) {
@@ -70,15 +76,14 @@ export const basicAuthProvider: AuthProvider = {
       return fromAccess;
     }
 
-    // Access missing/expired — recover via refresh cookie when present.
-    // Refresh cookie path is `/api`, so `/api/auth/session` receives it.
-    if (!getRefreshTokenFromEvent(event)) {
+    // The refresh cookie must use Path=/ for the __Host- contract. Keep its
+    // automatic use scoped server-side to the canonical session endpoint.
+    if (!isCanonicalSessionRequest(event) || !getRefreshTokenFromEvent(event)) {
       return null;
     }
 
     const refreshed = await refreshAuthSessionAndSetCookies(event, {
-      // Do not clear cookies on transient refresh misses during migration
-      // (legacy path cookies may still only be sent to /api/basic-auth/*).
+      // Do not clear cookies on transient refresh misses from another tab.
       clearOnFailure: false
     });
 

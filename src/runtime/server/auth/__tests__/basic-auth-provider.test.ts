@@ -29,6 +29,7 @@ function eventWithCookies(cookieHeader: string): H3Event {
     method: 'GET',
     node: {
       req: {
+        url: '/api/auth/session',
         headers: {
           cookie: cookieHeader
         },
@@ -114,6 +115,7 @@ describe('basicAuthProvider.getSession', () => {
       method: 'GET',
       node: {
         req: {
+          url: '/api/auth/session',
           headers: {
             cookie: `or3_refresh=${refreshToken}`
           },
