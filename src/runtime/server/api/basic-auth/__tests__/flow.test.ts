@@ -5,7 +5,9 @@ import { Socket, type AddressInfo } from 'node:net';
 import { createApp, createEvent, eventHandler, toNodeListener } from 'h3';
 import { hashPassword } from '../../../lib/password';
 import { createAccount, findAccountByEmail } from '../../../lib/session-store';
-import { resetBasicAuthDbForTests } from '../../../db/client';
+import optionsHandler from '../registration-options.get';
+import type { SignupMailer } from '../../../lib/signup-verification';
+import { getBasicAuthDb, resetBasicAuthDbForTests } from '../../../db/client';
 import { resetBasicAuthRateLimitStore } from '../../../lib/rate-limit';
 import { handleSignIn } from '../sign-in.post';
 import registerHandler from '../register.post';
@@ -18,7 +20,8 @@ import type { AuthWorkspaceStore } from '~~/server/auth/store/types';
 
 type CookieJar = Map<string, string>;
 
-let registrationMode: 'open' | 'invite_only' = 'open';
+let getMailer: (() => Promise<SignupMailer | null>) | undefined;
+let registrationMode: 'open' | 'invite_only' | 'disabled' = 'open';
 const inviteStore = vi.hoisted(() => ({
   validateInvite: vi.fn(),
   acceptInviteAndProvisionUser: vi.fn(),
@@ -31,7 +34,7 @@ const inviteStore = vi.hoisted(() => ({
 }));
 const coreRuntimeConfig = vi.hoisted(() => ({
   auth: {
-    registrationMode: 'open' as 'open' | 'invite_only',
+    registrationMode: 'open' as 'open' | 'invite_only' | 'disabled',
     invite: { tokenSecret: 'invite-secret' }
   }
 }));
@@ -70,7 +73,7 @@ function makeInviteEvent(headers: Record<string, string> = {}) {
   return createEvent(req, new ServerResponse(req));
 }
 
-function setRegistrationMode(mode: 'open' | 'invite_only'): void {
+function setRegistrationMode(mode: 'open' | 'invite_only' | 'disabled'): void {
   registrationMode = mode;
   coreRuntimeConfig.auth.registrationMode = mode;
 }
@@ -189,7 +192,10 @@ describe('basic-auth endpoint flow', () => {
       displayName: 'Example User'
     });
 
+    getMailer = undefined;
     const app = createApp();
+    app.use(eventHandler(event => { event.context.or3SignupMailer = getMailer; }));
+    app.use('/api/basic-auth/registration-options', optionsHandler);
     app.use('/api/basic-auth/register', registerHandler);
     app.use('/api/basic-auth/sign-in', eventHandler(handleSignIn));
     app.use('/api/basic-auth/refresh', eventHandler(handleRefresh));
@@ -360,7 +366,99 @@ describe('basic-auth endpoint flow', () => {
     expect(payload.session?.user?.email).toBe('user@example.com');
   });
 
-  it('register creates account and authenticates session', async () => {
+  function signup(fields: Record<string, string>) {
+    return fetch(`${baseUrl}/api/basic-auth/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json', origin: baseUrl },
+      body: JSON.stringify({ password: 'password-1234', confirmPassword: 'password-1234', ...fields })
+    });
+  }
+
+  it('keeps a contact private and nonunique across registration, sign-in and session resolution', async () => {
+    const contactEmail = 'contact@example.com';
+    const options = await fetch(`${baseUrl}/api/basic-auth/registration-options`);
+    expect(await options.json()).toEqual({ username: true });
+    expect((await signup({ email: contactEmail })).status).toBe(400);
+    expect((await signup({ username: contactEmail })).status).toBe(400);
+    expect((await signup({ username: 'alice', email: contactEmail })).status).toBe(400);
+    const registration = await signup({ username: 'Alice', contactEmail });
+    expect(registration.status).toBe(200);
+    expect((await signup({ username: 'alice' })).status).toBe(401);
+    expect((await signup({ username: 'alice2', contactEmail })).status).toBe(200);
+    expect((await signup({ username: 'alice3' })).status).toBe(200);
+    expect(findAccountByEmail(contactEmail)).toBeNull();
+    expect(getBasicAuthDb().prepare('SELECT count(*) AS n FROM basic_auth_contacts WHERE unverified_email = ?').get(contactEmail)).toEqual({ n: 2 });
+    const login = await fetch(`${baseUrl}/api/basic-auth/sign-in`, {
+      method: 'POST', headers: { 'content-type': 'application/json', origin: baseUrl },
+      body: JSON.stringify({ username: 'ALICE', password: 'password-1234' })
+    });
+    expect(login.status).toBe(200);
+    for (const res of [registration, login]) {
+      const jar: CookieJar = new Map();
+      applySetCookies(jar, getSetCookies(res));
+      const { session } = await (await fetch(`${baseUrl}/api/auth/session`, { headers: { cookie: toCookieHeader(jar) } })).json();
+      expect(session.user.id).toBe(findAccountByEmail('local:alice')?.id);
+      expect(session.user.email).toBeUndefined();
+      expect(session.claims.email).toBeUndefined();
+    }
+  });
+
+  it('never uses a contact email to accept an invitation', async () => {
+    const contactEmail = 'invited@example.test';
+    const inviteToken = createInviteToken({
+      purpose: 'signup', invite_id: 'contact', email: contactEmail,
+      exp: Math.floor(Date.now() / 1000) + 600
+    }, 'invite-secret');
+    const res = await signup({ username: 'alice', contactEmail, inviteToken });
+    expect(res.status).toBe(403);
+    expect(getSetCookies(res)).toEqual([]);
+    expect(findAccountByEmail('local:alice')).toBeNull();
+  });
+
+  it('refuses username signup in restricted modes', async () => {
+    for (const mode of ['disabled', 'invite_only'] as const) {
+      setRegistrationMode(mode);
+      expect((await signup({ username: 'private' })).status).toBe(403);
+    }
+    expect(findAccountByEmail('local:private')).toBeNull();
+  });
+
+  it('fails closed on a broken mailer, without exposing delivery details', async () => {
+    const email = 'offline@example.com';
+    getMailer = async () => async () => false;
+    expect((await signup({ username: 'alice' })).status).toBe(400);
+    expect((await signup({ email })).status).toBe(503);
+    getMailer = async () => { throw new Error('private diagnostics'); };
+    const res = await signup({ username: 'alice' });
+    expect(res.status).toBe(503);
+    expect(await res.text()).not.toContain('private diagnostics');
+    expect(getBasicAuthDb().prepare('SELECT count(*) AS n FROM basic_auth_verifications').get()).toEqual({ n: 0 });
+    expect(findAccountByEmail(email)).toBeNull();
+  });
+
+  it('limits attempts and rejects expired challenges without reserving the mailbox', async () => {
+    let code = '';
+    getMailer = async () => async message => { code = message.code; return true; };
+    const email = 'expired@example.com';
+    const { challenge } = await (await signup({ email })).json();
+    const wrong = code === '00000000' ? '11111111' : '00000000';
+    for (let i = 0; i < 5; i++) expect((await signup({ email, challenge, code: wrong })).status).toBe(403);
+    expect((await signup({ email, challenge, code })).status).toBe(403);
+    const retry = await (await signup({ email })).json();
+    getBasicAuthDb().prepare('UPDATE basic_auth_verifications SET expires_at = 0').run();
+    expect((await signup({ email, challenge: retry.challenge, code })).status).toBe(403);
+    expect(findAccountByEmail(email)).toBeNull();
+  });
+
+  it('requires mailbox proof, then creates an account and authenticates once', async () => {
+    const email = 'new-user@example.com';
+    let code = '';
+    getMailer = async () => async message => { code = message.code; return true; };
+    const first = await signup({ email: email.toUpperCase() });
+    expect(getSetCookies(first)).toEqual([]);
+    const pending = await first.json();
+    expect(pending).toEqual({ challenge: expect.any(String), verificationRequired: true, expiresAt: expect.any(Number) });
+    expect(findAccountByEmail(email)).toBeNull();
+    expect((await signup({ email: 'different@example.com', code, challenge: pending.challenge })).status).toBe(403);
     const jar: CookieJar = new Map();
 
     const register = await fetch(`${baseUrl}/api/basic-auth/register`, {
@@ -370,7 +468,7 @@ describe('basic-auth endpoint flow', () => {
         origin: baseUrl
       },
       body: JSON.stringify({
-        email: 'new-user@example.com',
+        email, challenge: pending.challenge, code,
         password: 'password-1234',
         confirmPassword: 'password-1234',
         displayName: 'New User'
@@ -378,6 +476,7 @@ describe('basic-auth endpoint flow', () => {
     });
 
     expect(register.status).toBe(200);
+    expect((await signup({ email, challenge: pending.challenge, code })).status).toBe(403);
     const issued = getSetCookies(register);
     const proofCookie = issued.find(cookie => cookie.startsWith('or3_refresh_proof='));
     expect(proofCookie).toContain('HttpOnly');
@@ -634,8 +733,9 @@ describe('basic-auth endpoint flow', () => {
     const response = await fetch(`${baseUrl}/api/basic-auth/register`, {
       method: 'POST', headers, body: JSON.stringify({ email, password: 'password-1234', confirmPassword: 'password-1234' }),
     });
-    expect(response.status).toBe(decision.allowed ? 200 : 403);
-    expect(!!findAccountByEmail(email)).toBe(decision.allowed);
+    // A cleared stale cookie is ordinary open registration, never mailbox proof.
+    expect(response.status).toBe(decision.allowed ? 400 : 403);
+    expect(findAccountByEmail(email)).toBeNull();
     expect(getSetCookies(response).join(';')).not.toContain(`or3_invite_token=${token}`);
   });
 

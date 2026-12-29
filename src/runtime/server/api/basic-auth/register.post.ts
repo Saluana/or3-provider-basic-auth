@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { useRuntimeConfig } from '#imports';
 import { createError, defineEventHandler, setCookie, type H3Event } from 'h3';
+import { USERNAME, loginKey } from '../../../login';
+import { consumeChallenge, sendChallenge, signupMailer } from '../../lib/signup-verification';
 import { z } from 'zod';
 import { getAuthWorkspaceStore } from '~~/server/auth/store/registry';
 import {
@@ -31,7 +33,11 @@ import { assertBasicAuthReady, noStore, parseBodyWithSchema } from './_helpers';
 
 const registerSchema = z
   .object({
-    email: z.string().email().max(320),
+    email: z.string().email().max(320).optional(),
+    username: z.string().trim().regex(USERNAME).optional(),
+    contactEmail: z.string().email().max(320).optional(),
+    challenge: z.string().uuid().optional(),
+    code: z.string().regex(/^\d{8}$/).optional(),
     password: z.string().min(8).max(512).refine(newPasswordFitsBcrypt, {
       message: 'Password is too long. Please shorten it.'
     }),
@@ -41,6 +47,9 @@ const registerSchema = z
     displayName: z.string().trim().min(1).max(120).optional(),
     inviteToken: z.string().trim().min(1).max(4096).optional()
   })
+  .refine(value => Boolean(value.email) !== Boolean(value.username))
+  .refine(value => !value.contactEmail || value.username)
+  .refine(value => Boolean(value.challenge) === Boolean(value.code) && (!value.code || value.email))
   .refine((value) => value.password === value.confirmPassword, {
     message: 'Passwords must match'
   });
@@ -89,7 +98,8 @@ export async function handleRegister(event: H3Event) {
   enforceBasicAuthRateLimit(event, 'basic-auth:register');
 
   const body = await parseBodyWithSchema(event, registerSchema);
-  const email = normalizeEmail(body.email);
+  const email = body.email ? normalizeEmail(body.email) : undefined;
+  const key = loginKey(email ?? body.username!);
 
   const runtimeConfig = useRuntimeConfig();
   const mode = resolveRegistrationMode(runtimeConfig);
@@ -99,12 +109,14 @@ export async function handleRegister(event: H3Event) {
   }
 
   const inviteToken = body.inviteToken ?? getInviteTokenFromEvent(event);
-  let inviteCookie = inviteToken;
+  let inviteCookie: string | null = null;
   if (mode === 'invite_only' && !inviteToken) {
     mapRegistrationErrorToHttp('invite_required', mode);
   }
 
   if (inviteToken) {
+    // An unrelated retained team cookie can be cleared by the host. Never
+    // supply an optional contact address to invitation validation.
     const syncConfig = runtimeConfig as {
       sync?: { provider?: string };
       public?: { sync?: { provider?: string } };
@@ -121,16 +133,29 @@ export async function handleRegister(event: H3Event) {
       event,
       store,
       mode,
-      email,
+      email: email ?? '',
       inviteToken: body.inviteToken
     });
     if (!decision.allowed) {
       mapRegistrationErrorToHttp(decision.reason, mode);
     }
+    if (decision.invite && !email) mapRegistrationErrorToHttp('invite_email_mismatch', mode);
     inviteCookie = decision.invite ? decision.invite.cookieValue ?? decision.invite.token : null;
   }
 
-  const existing = findAccountByEmail(email);
+  if (!inviteCookie) {
+    if (mode !== 'open') mapRegistrationErrorToHttp('invite_required', mode);
+    const mailer = await signupMailer(event);
+    if (mailer) {
+      if (!email) throw createError({ statusCode: 400, statusMessage: 'Enter your email to verify this account.' });
+      if (!body.challenge) return sendChallenge(email, mailer);
+      consumeChallenge(email, body.challenge, body.code!);
+    } else if (email) {
+      throw createError({ statusCode: 400, statusMessage: 'Choose a username or enter an invitation code to register with email.' });
+    }
+  }
+
+  const existing = findAccountByEmail(key);
   if (existing) {
     throw createInvalidCredentialsError();
   }
@@ -142,6 +167,7 @@ export async function handleRegister(event: H3Event) {
     throw createInvalidRequestError();
   }
 
+  const displayName = body.displayName?.trim() || body.username || null;
   const accountId = randomUUID();
   const sessionId = randomUUID();
   const refreshToken = await signRefreshToken({
@@ -155,15 +181,16 @@ export async function handleRegister(event: H3Event) {
     sid: sessionId,
     ver: 0,
     email,
-    display_name: body.displayName?.trim() || null
+    display_name: displayName
   });
 
   createAccountAndSession({
+    unverifiedContact: body.contactEmail,
     account: {
       id: accountId,
-      email,
+      email: key,
       passwordHash,
-      displayName: body.displayName?.trim() || null
+      displayName
     },
     session: {
       accountId,

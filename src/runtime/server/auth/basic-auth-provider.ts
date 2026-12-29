@@ -1,3 +1,4 @@
+import { identityEmail } from '../../login';
 import type { H3Event } from 'h3';
 import type { AuthProvider } from '~~/server/auth/types';
 import { BASIC_AUTH_PROVIDER_ID } from '../../lib/constants';
@@ -25,7 +26,7 @@ function toProviderSession(
     provider: BASIC_AUTH_PROVIDER_ID,
     user: {
       id: payload.sub,
-      email: payload.email ?? account.email,
+      email: identityEmail(account.email),
       displayName: payload.display_name ?? account.display_name ?? undefined
     },
     expiresAt: new Date((payload.exp ?? 0) * 1000),

@@ -2,14 +2,14 @@
   <div class="lock-page-auth">
     <slot v-if="$slots['email-form'] && !inviteToken" name="email-form" :state="state" />
     <UForm v-else :state="state" @submit="continueWithEmail">
-      <UFormField label="Email address" name="email" :ui="{ label: 'lock-page-email-label', container: 'lock-page-email-container' }">
+      <UFormField :label="emailOnly ? 'Email address' : 'Username or email'" name="email" :ui="{ label: 'lock-page-email-label', container: 'lock-page-email-container' }">
         <UInput
           v-model="state.email"
-          type="email"
+          :type="emailOnly ? 'email' : 'text'"
           name="email"
-          placeholder="you@example.com"
-          icon="i-lucide-mail"
-          autocomplete="email"
+          :placeholder="emailOnly ? 'you@example.com' : 'Username or email'"
+          :icon="emailOnly ? 'i-lucide-mail' : 'i-lucide-user-round'"
+          :autocomplete="emailOnly ? 'email' : 'username'"
           required
           class="w-full"
           style="padding-inline-start: var(--lock-email-inset, 1rem) !important; outline: var(--lock-email-focus, none) !important; outline-offset: 2px"
@@ -25,7 +25,7 @@
         class="lock-page-continue"
         :ui="{ label: 'tracking-normal', trailingIcon: 'size-5 ms-0' }"
       >
-        Continue with email
+        {{ emailOnly ? 'Continue with email' : 'Continue' }}
       </UButton>
     </UForm>
 
@@ -63,6 +63,7 @@ import BasicAuthSignInModal from './BasicAuthSignInModal.client.vue';
 import { claimInviteLinkAutoOpen, readInviteLinkToken } from '../lib/invite-link.client';
 
 const runtimeConfig = useRuntimeConfig();
+const emailOnly = runtimeConfig.public?.registrationMode === 'invite_only';
 const toast = useToast();
 const state = reactive({ email: '' });
 const signInModalOpen = ref(false);

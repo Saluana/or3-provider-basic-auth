@@ -87,6 +87,24 @@ function runMigrations(db: Database.Database): void {
     `);
     db.pragma('user_version = 3');
   }
+
+  if (version < 4) {
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS basic_auth_contacts (
+          account_id TEXT PRIMARY KEY REFERENCES basic_auth_accounts(id) ON DELETE CASCADE,
+          unverified_email TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS basic_auth_verifications (
+          id TEXT PRIMARY KEY, recipient TEXT NOT NULL, proof TEXT NOT NULL,
+          expires_at INTEGER NOT NULL, attempts INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_verification_expiry ON basic_auth_verifications(expires_at);
+        CREATE INDEX IF NOT EXISTS idx_verification_recipient ON basic_auth_verifications(recipient);
+      `);
+      db.pragma('user_version = 4');
+    })();
+  }
 }
 
 export function getBasicAuthDb(): Database.Database {

@@ -42,8 +42,8 @@ the existing sign-in/registration flow in `modalOnly` mode with Nuxt UI's `open`
 open sign-in without first opening a sidebar or mobile menu. This requires the
 updated host and a rebuilt provider.
 
-The lock-page adapter uses an email-first form: **Continue with email** opens
-registration with the address filled in, and **Existing account? Sign in** opens
+The lock-page adapter accepts a username or email. **Continue** opens
+registration with the login filled in, and **Existing account? Sign in** opens
 the password sign-in dialog. When the host's public `registrationMode` is
 `disabled`, Continue opens sign-in instead. Invite-only registration continues to
 require a valid invite, and invite links retain their automatic registration
@@ -216,7 +216,21 @@ the bootstrap password does not reset it. Bootstrap errors stop startup rather
 than leaving the server available with an unusable initial login. Request-time
 password hashing remains asynchronous.
 
-Registration mode is a core-auth policy, not a provider setting:
+## Open registration with optional email
+
+Open registration works without an email service. The server chooses how new accounts sign up.
+
+- **No verification plugin** — choose a username and password. Usernames are case-insensitive and contain 3–32 ASCII letters, numbers, dots, underscores or hyphens, starting with a letter or number. An optional contact email is stored separately in the provider database. It can be shared by multiple accounts and grants no login, recovery, linking or workspace rights.
+- **Verification enabled** — enter an email and password, then the eight-digit code sent by the plugin. The code expires in 15 minutes and allows five guesses. The provider creates credentials and a session only after confirmation. If delivery fails, retry later. An outage keeps verification required.
+- **Invitations** — a valid, email-bound code still works without a mailer. Administrators can deliver it privately. A manually shared invitation authorizes that signup and does not establish independent mailbox ownership. An optional contact address cannot redeem an invitation.
+
+Existing users keep their login and internal ID even after the mail configuration changes. Existing email logins are preserved without retroactive verification. Treat any disputed legacy address as an account recovery issue. Verify the user independently before administrative recovery. Never transfer a workspace on the strength of a contact address.
+
+Clients read `GET /api/basic-auth/registration-options` to decide whether to show the username field. The server rechecks policy on every registration. Send exactly one of `username` or `email` to both registration and sign-in. Only username registration accepts `contactEmail`. When registration returns `verificationRequired: true`, submit the same address, password fields, returned `challenge` and emailed `code` to complete registration. Only `ok: true` signals a completed signup.
+
+SQLite schema v4 adds private contact and verification tables without rewriting account rows. The existing unique login column uses the reserved `local:` prefix for usernames. Back up the provider database before upgrading. Upgrade the host and provider together. Older clients that submit only an email cannot complete open registration.
+
+The host controls registration mode.
 
 - `OR3_AUTH_REGISTRATION_MODE=open|invite_only|disabled`
 - `OR3_AUTH_INVITE_TOKEN_SECRET` and `OR3_AUTH_INVITE_TOKEN_TTL_SECONDS` (required for `invite_only`)

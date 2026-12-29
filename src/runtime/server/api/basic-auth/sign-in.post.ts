@@ -2,6 +2,7 @@ import { defineEventHandler, getHeader, setCookie, type H3Event } from 'h3';
 import { useRuntimeConfig } from '#imports';
 import { resolveRegistrationMode, validateInviteRegistration } from '~~/server/auth/registration';
 import { getAuthWorkspaceStore } from '~~/server/auth/store/registry';
+import { USERNAME, loginKey } from '../../../login';
 import { z } from 'zod';
 import { clearAuthCookies } from '../../lib/cookies';
 import { createInvalidCredentialsError } from '../../lib/errors';
@@ -13,11 +14,12 @@ import { enforceMutationOriginPolicy } from '../../lib/request-security';
 import { assertBasicAuthReady, noStore, parseBodyWithSchema } from './_helpers';
 
 const signInSchema = z.object({
-  email: z.string().email().max(320),
+  email: z.string().email().max(320).optional(),
+  username: z.string().trim().regex(USERNAME).optional(),
   // Sign-in must allow legacy short passwords; strength is enforced at set/change time.
   password: z.string().min(1).max(512),
   inviteToken: z.string().trim().min(1).max(4096).optional()
-});
+}).refine(value => Boolean(value.email) !== Boolean(value.username));
 
 const DUMMY_PASSWORD_HASH =
   '$2a$12$1XCXpgmbzURDdc0AGJiAsemtT39PAw8WwV7fBOq6A5VQv6.qN6Va.';
@@ -29,8 +31,8 @@ export async function handleSignIn(event: H3Event) {
   enforceBasicAuthRateLimit(event, 'basic-auth:sign-in');
 
   const input = await parseBodyWithSchema(event, signInSchema);
-  const email = normalizeEmail(input.email);
-  const account = findAccountByEmail(email);
+  const email = input.email ? normalizeEmail(input.email) : undefined;
+  const account = findAccountByEmail(loginKey(email ?? input.username!));
 
   if (!account) {
     await verifyPassword(input.password, DUMMY_PASSWORD_HASH);
@@ -50,7 +52,7 @@ export async function handleSignIn(event: H3Event) {
   const syncConfig = runtimeConfig as { sync?: { provider?: string }; public?: { sync?: { provider?: string } } };
   const inviteToken = input.inviteToken ?? getHeader(event, 'x-or3-invite-token')?.trim();
   const store = inviteToken ? getAuthWorkspaceStore(syncConfig.sync?.provider ?? syncConfig.public?.sync?.provider ?? 'convex') : null;
-  const invitation = inviteToken && store
+  const invitation = email && inviteToken && store
     ? await validateInviteRegistration({ event, store, mode: resolveRegistrationMode(runtimeConfig), email, inviteToken })
     : null;
 

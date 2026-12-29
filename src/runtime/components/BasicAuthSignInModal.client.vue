@@ -35,12 +35,12 @@
             readonly
           />
 
-          <UFormField label="Email" name="email">
+          <UFormField label="Username or email" name="email">
             <UInput
               v-model="state.email"
-              type="email"
-              icon="i-lucide-mail"
-              placeholder="you@example.com"
+              type="text"
+              icon="i-lucide-user-round"
+              placeholder="Username or email"
               autocomplete="username"
               required
               class="w-full"
@@ -162,7 +162,9 @@ async function onSubmit(): Promise<void> {
     await $fetch('/api/basic-auth/sign-in', {
       method: 'POST',
       body: {
-        email: state.email,
+        ...(state.email.includes('@')
+          ? { email: state.email.trim() }
+          : { username: state.email.trim() }),
         password: state.password,
         inviteToken: props.inviteToken?.trim() || undefined
       }
@@ -176,7 +178,7 @@ async function onSubmit(): Promise<void> {
         ? Number((error as { statusCode?: number }).statusCode)
         : null;
     if (statusCode === 400) {
-      errorMessage.value = 'Please enter a valid email and password.';
+      errorMessage.value = 'Enter your username or email and password.';
     } else if (statusCode === 401) {
       errorMessage.value = 'Invalid credentials';
     } else {

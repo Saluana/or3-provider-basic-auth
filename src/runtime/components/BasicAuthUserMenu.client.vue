@@ -64,7 +64,7 @@
               <p
                 class="text-xs font-medium text-[var(--md-on-surface)] break-all leading-tight"
               >
-                {{ email }}
+                {{ email || displayName }}
               </p>
             </div>
           </div>

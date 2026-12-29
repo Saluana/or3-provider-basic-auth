@@ -2,6 +2,7 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { useRuntimeConfig } from '#imports';
 import { getRequestHeader, type H3Event } from 'h3';
 import type { BasicAuthAccount, BasicAuthSession } from '../db/schema';
+import { createInvalidCredentialsError } from './errors';
 import { getBasicAuthDb } from '../db/client';
 import { REFRESH_ROTATION_GRACE_MS } from '../../lib/constants';
 import {
@@ -138,17 +139,24 @@ export function createAccount(input: CreateAccountInput): BasicAuthAccount {
 
 export function createAccountAndSession(input: {
   account: CreateAccountInput & { id: string };
+  unverifiedContact?: string;
   session: CreateSessionInput;
 }): { account: BasicAuthAccount; session: BasicAuthSession } {
   const db = getBasicAuthDb();
   return db.transaction(() => {
+    // Another request may have completed while this one hashed its password.
+    if (findAccountByEmail(input.account.email)) throw createInvalidCredentialsError();
     const account = createAccount(input.account);
+    if (input.unverifiedContact) {
+      db.prepare('INSERT INTO basic_auth_contacts (account_id, unverified_email) VALUES (?, ?)')
+        .run(account.id, normalizeEmail(input.unverifiedContact));
+    }
     if (input.session.accountId !== account.id) {
       throw new Error('Session account does not match the account being created');
     }
     const session = createAuthSession(input.session);
     return { account, session };
-  })();
+  }).immediate();
 }
 
 export function ensureBootstrapAccount(input: CreateAccountInput): BasicAuthAccount {

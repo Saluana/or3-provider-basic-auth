@@ -1,5 +1,6 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { getCookie } from 'h3';
+import { identityEmail } from '../../login';
 import jwt, { type JwtPayload } from 'jsonwebtoken';
 import { accessCookieName, refreshCookieName } from './cookies';
 import { getBasicAuthConfig } from './config';
@@ -43,7 +44,7 @@ export async function signAccessToken(input: AccessClaimsInput): Promise<string>
       sid: input.sid,
       ver: input.ver,
       typ: 'access',
-      email: input.email,
+      email: identityEmail(input.email ?? ''),
       display_name: input.display_name ?? null
     },
     config.jwtSecret,

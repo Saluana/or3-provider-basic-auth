@@ -26,7 +26,7 @@
       <UForm :state="state" class="basic-auth-register-form" @submit.prevent="onSubmit">
         <div class="basic-auth-register-fields">
           <input
-            :value="state.email"
+            :value="localSignup ? state.username : state.email"
             type="text"
             autocomplete="username"
             tabindex="-1"
@@ -35,16 +35,46 @@
             readonly
           />
 
-          <UFormField label="Email" name="email">
+          <UFormField v-if="localSignup" label="Username" name="username" hint="3–32 characters">
+            <UInput
+              v-model="state.username"
+              type="text"
+              icon="i-lucide-user-round"
+              autocomplete="username"
+              required
+              maxlength="32"
+              class="w-full"
+            />
+          </UFormField>
+
+          <UFormField
+            :label="localSignup ? 'Contact email (optional)' : 'Email'"
+            name="email"
+            :hint="localSignup ? 'For contact only' : undefined"
+          >
             <UInput
               v-model="state.email"
               type="email"
               icon="i-lucide-mail"
               placeholder="you@example.com"
-              autocomplete="username"
-              required
+              :autocomplete="localSignup ? 'email' : 'username'"
+              :required="!localSignup"
               class="w-full"
             />
+          </UFormField>
+
+          <UFormField v-if="challenge" label="Verification code" name="code" hint="Check your email. Valid for 15 minutes.">
+            <UInput
+              v-model="state.code"
+              autocomplete="one-time-code"
+              inputmode="numeric"
+              maxlength="8"
+              class="w-full"
+              required
+            />
+            <UButton type="button" variant="link" :disabled="pending" @click="resendCode">
+              Request another code
+            </UButton>
           </UFormField>
 
           <UFormField label="Display name" name="displayName">
@@ -137,10 +167,10 @@
                 class="basic-auth-register-submit"
                 type="submit"
                 trailing-icon="i-lucide-arrow-right"
-                :loading="pending"
+                :loading="pending || (loadingOptions && !hasInvite)"
                 :ui="{ label: 'tracking-normal', trailingIcon: 'size-5' }"
               >
-                Create account
+                {{ challenge ? 'Verify and create account' : localSignup || hasInvite ? 'Create account' : 'Send verification code' }}
               </UButton>
             </div>
           </div>
@@ -153,6 +183,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue';
 import { useRuntimeConfig } from '#imports';
+import { USERNAME, USERNAME_HELP } from '../login';
 import { newPasswordFitsBcrypt } from '../password-policy';
 
 const modalUi = {
@@ -189,6 +220,8 @@ const emit = defineEmits<{
 
 const state = reactive({
   email: '',
+  username: '',
+  code: '',
   displayName: '',
   password: '',
   confirmPassword: '',
@@ -197,8 +230,49 @@ const state = reactive({
 const pending = ref(false);
 const errorMessage = ref('');
 
-watch(() => props.modelValue, (open) => {
-  if (open && props.initialEmail) state.email = props.initialEmail.trim();
+const usernameEnabled = ref(false);
+const loadingOptions = ref(false);
+const challenge = ref('');
+const hasInvite = computed(() => inviteRequired.value || Boolean(state.inviteToken.trim()));
+const localSignup = computed(() => usernameEnabled.value && !hasInvite.value);
+
+function resetCode() {
+  challenge.value = '';
+  state.code = '';
+  errorMessage.value = '';
+}
+
+function resendCode() {
+  if (pending.value) return;
+  // A failed resend must leave the previous challenge usable.
+  void submitRegistration(true);
+}
+
+watch(() => [state.email, state.inviteToken], resetCode);
+watch(() => props.modelValue, async (open, _, onCleanup) => {
+  resetCode();
+  if (!open) {
+    state.password = state.confirmPassword = '';
+    return;
+  }
+  const initial = props.initialEmail?.trim();
+  if (initial) {
+    state.email = initial.includes('@') ? initial : '';
+    state.username = initial.includes('@') ? '' : initial;
+  }
+  if (inviteRequired.value) return;
+  loadingOptions.value = true;
+  usernameEnabled.value = false;
+  let active = true;
+  onCleanup(() => { active = false; });
+  try {
+    const options = await $fetch<{ username: boolean }>('/api/basic-auth/registration-options', { retry: 0 });
+    if (active) usernameEnabled.value = options.username;
+  } catch {
+    if (active && !hasInvite.value) errorMessage.value = 'Unable to load registration options. Reopen this form to retry.';
+  } finally {
+    if (active) loadingOptions.value = false;
+  }
 }, { immediate: true });
 
 const isOpen = computed({
@@ -218,9 +292,11 @@ function close(): void {
   emit('update:modelValue', false);
 }
 
-function validateClientSide(): string | null {
+function validateClientSide(resend: boolean): string | null {
   const email = state.email.trim();
-  if (!email || !email.includes('@')) {
+  if (localSignup.value && !USERNAME.test(state.username.trim())) return USERNAME_HELP;
+  if (!resend && challenge.value && !/^\d{8}$/.test(state.code.trim())) return 'Enter the 8-digit code from your email.';
+  if ((!localSignup.value || email) && !email.includes('@')) {
     return 'Enter a valid email address.';
   }
   if (state.password.length < 8) {
@@ -247,11 +323,16 @@ function readFetchErrorMessage(error: unknown): string | null {
   return data?.statusMessage || data?.message || null;
 }
 
-async function onSubmit(): Promise<void> {
+function onSubmit() {
+  return submitRegistration(false);
+}
+
+async function submitRegistration(resend: boolean): Promise<void> {
+  if (pending.value || (loadingOptions.value && !hasInvite.value)) return;
   pending.value = true;
   errorMessage.value = '';
 
-  const clientError = validateClientSide();
+  const clientError = validateClientSide(resend);
   if (clientError) {
     errorMessage.value = clientError;
     pending.value = false;
@@ -259,17 +340,30 @@ async function onSubmit(): Promise<void> {
   }
 
   try {
-    await $fetch('/api/basic-auth/register', {
+    const address = state.email.trim();
+    const result = await $fetch<{ ok?: boolean; verificationRequired?: boolean; challenge?: string }>('/api/basic-auth/register', {
       method: 'POST',
       body: {
-        email: state.email,
+        ...(localSignup.value
+          ? { username: state.username.trim(), contactEmail: address || undefined }
+          : { email: address }),
+        challenge: resend ? undefined : challenge.value || undefined,
+        code: !resend && challenge.value ? state.code.trim() : undefined,
         displayName: state.displayName || undefined,
         password: state.password,
         confirmPassword: state.confirmPassword,
-        inviteToken: state.inviteToken || undefined,
+        inviteToken: state.inviteToken.trim() || undefined,
       }
     });
 
+    if (result.verificationRequired && result.challenge) {
+      if (props.modelValue && address === state.email.trim() && !hasInvite.value) {
+        state.code = '';
+        challenge.value = result.challenge;
+      }
+      return;
+    }
+    if (!result.ok) throw new Error('Incomplete registration');
     emit('registered');
     close();
   } catch (error) {
@@ -279,7 +373,7 @@ async function onSubmit(): Promise<void> {
         : null;
     const serverMessage = readFetchErrorMessage(error);
 
-    if (statusCode === 400) {
+    if (statusCode === 400 || statusCode === 429) {
       errorMessage.value =
         serverMessage || 'Please check your email and password, then try again.';
     } else if (statusCode === 403) {
@@ -288,7 +382,7 @@ async function onSubmit(): Promise<void> {
     } else if (statusCode === 401) {
       errorMessage.value = 'Unable to register. If you already registered, sign in to continue.';
     } else if (statusCode === 409) {
-      errorMessage.value = 'Email is already in use.';
+      errorMessage.value = 'That login is already in use.';
     } else {
       errorMessage.value =
         serverMessage || 'Unable to register right now. Please try again.';
