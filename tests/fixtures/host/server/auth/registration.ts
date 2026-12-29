@@ -55,9 +55,7 @@ function isBootstrapOwner(input: {
 }
 
 /** Holds an invite link's token between opening the link and signing up. */
-export const INVITE_TOKEN_COOKIE = process.env.NODE_ENV === 'production'
-    ? '__Host-or3_invite_token'
-    : 'or3_invite_token';
+export const INVITE_TOKEN_COOKIE = 'or3_invite_token';
 
 export function getInviteTokenFromEvent(event: H3Event): string | null {
     const headerToken = getHeader(event, 'x-or3-invite-token');
