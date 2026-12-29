@@ -255,7 +255,7 @@ Strict-mode behavior:
 - Each refresh rotates the session atomically. A second tab can recover the same successor during the grace period by presenting the matching HttpOnly `or3_refresh_proof` cookie. A verified replay after that period revokes the account’s active sessions.
 - Both refresh cookies are scoped to `/api` so `/api/auth/session` can renew an expired access token. Existing active sessions obtain their proof cookie on their next refresh.
 - Sign-out never refreshes the session: the user is resolved without rotation, and revoking a token also revokes the sessions it was rotated into and clears their rotation grace, so a replayed predecessor cannot recover a successor after logout.
-- Automatic and explicit refresh share limits of 120 requests per minute per client and per account. SQLite schema 4 removes up to 256 expired sessions on each insert, so large existing databases drain gradually. Unexpired sessions and rotation history remain until expiry. SQLite can reuse released pages without shrinking the database file.
+- Automatic and explicit refresh share limits of 120 requests per minute per client and per account. Each new session removes up to 256 expired ones, so large existing databases drain gradually. Unexpired sessions and rotation history remain until expiry. SQLite can reuse released pages without shrinking the database file.
 - The SQLite DB file and directory are hardened to mode `0600`/`0700`; the DB uses WAL journaling.
 
 ## Runtime entrypoints

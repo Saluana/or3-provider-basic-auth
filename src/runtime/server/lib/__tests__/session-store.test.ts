@@ -124,13 +124,13 @@ describe('session store', () => {
     expect(countSessions()).toBe(10_001);
   });
 
-  it('upgrades a populated v3 database without blocking on the expired backlog', () => {
+  it('upgrades a populated database without blocking on the expired backlog', () => {
     const dir = mkdtempSync(join(tmpdir(), 'basic-auth-v3-'));
     process.env.OR3_BASIC_AUTH_DB_PATH = join(dir, 'auth.sqlite');
     try {
       const account = createAccount({ email: 'migration@example.com', passwordHash: 'hash' });
       const db = getBasicAuthDb();
-      db.exec('DROP TRIGGER basic_auth_sessions_bound_before_insert; PRAGMA user_version = 3');
+      db.exec('DROP TRIGGER basic_auth_sessions_prune_expired');
       const now = Date.now();
       const insert = db.prepare(`INSERT INTO basic_auth_sessions
         (id, account_id, refresh_token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)`);
@@ -140,7 +140,6 @@ describe('session store', () => {
       })();
       resetBasicAuthDbForTests();
       const migrated = getBasicAuthDb();
-      expect(migrated.pragma('user_version', { simple: true })).toBe(4);
       const expired = migrated.prepare('SELECT count(*) FROM basic_auth_sessions WHERE expires_at <= ?').pluck();
       expect(expired.get(now)).toBe(1000);
       for (let i = 1; i <= 4; i++) {

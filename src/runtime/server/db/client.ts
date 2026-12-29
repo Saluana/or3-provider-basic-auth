@@ -88,24 +88,20 @@ function runMigrations(db: Database.Database): void {
     db.pragma('user_version = 3');
   }
 
-  if (version < 4) {
-    // Amortize cleanup of existing databases. Keep unexpired predecessors
-    // for grace recovery, replay detection and sign-out chain traversal.
-    db.transaction(() => {
-      db.exec(`
-        CREATE TRIGGER IF NOT EXISTS basic_auth_sessions_bound_before_insert
-        BEFORE INSERT ON basic_auth_sessions
-        BEGIN
-          DELETE FROM basic_auth_sessions WHERE rowid IN (
-            SELECT rowid FROM basic_auth_sessions
-            WHERE expires_at <= NEW.created_at
-            ORDER BY expires_at LIMIT 256
-          );
-        END;
-      `);
-      db.pragma('user_version = 4');
-    })();
-  }
+  // Amortize cleanup of existing databases. Keep unexpired predecessors
+  // for grace recovery, replay detection and sign-out chain traversal.
+  // Created on every start, so it needs no schema version of its own.
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS basic_auth_sessions_prune_expired
+    BEFORE INSERT ON basic_auth_sessions
+    BEGIN
+      DELETE FROM basic_auth_sessions WHERE rowid IN (
+        SELECT rowid FROM basic_auth_sessions
+        WHERE expires_at <= NEW.created_at
+        ORDER BY expires_at LIMIT 256
+      );
+    END;
+  `);
 }
 
 export function getBasicAuthDb(): Database.Database {
